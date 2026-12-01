@@ -1,0 +1,24 @@
+{
+  "name": "ruler-flick",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Top-down 2.5D/3D hybrid physics & spatial packet environment micro-game",
+  "license": "Proprietary",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "build:win": "node scripts/build-win.mjs",
+    "generate:assets": "node scripts/generate-assets.mjs",
+    "deploy": "node scripts/deploy-itch.mjs"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

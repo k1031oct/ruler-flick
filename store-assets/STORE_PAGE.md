@@ -1,0 +1,120 @@
+# itch.io Store Page Assets & Copy — "RULER FLICK"
+
+本ドキュメントは [itch.io](https://itch.io/) ストアページ作成時にそのままコピー＆ペーストして使用できるタイトル・キャッチコピー・日英紹介文・おすすめタグ・カスタムCSSをまとめたものです。
+
+---
+
+## 1. 基本設定項目（itch.io Edit Game 画面）
+
+* **Title**: `RULER FLICK`
+* **Short description / Tagline** (英語・120文字以内):
+  > Snap a pencil cap off the edge of a bent ruler! Zero-text 2.5D desk battle powered by micro-spatial air & physics.
+* **Classification**: `Games`
+* **Kind of project**: `Downloadable`
+* **Release status**: `Released`
+* **Pricing**: `Paid` — Minimum price **`$0.99`** (or `$1.00`)
+* **Cover Image**: `store-assets/cover.png` (`630 × 500 px`)
+* **Genre**: `Action` / `Simulation` / `Strategy`
+* **AI Generation Disclosure**: `No`（外部の生成AI画像・音声素材は一切不使用。すべてコードによるプロシージャルベクター描画とリアルタイムWeb Audio波形合成で実装）
+
+---
+
+## 2. おすすめタグ（Tags — 最大10個）
+
+1. `physics`
+2. `tabletop`
+3. `minimalist`
+4. `turn-based`
+5. `arcade`
+6. `simulation`
+7. `strategy`
+8. `procedural`
+9. `singleplayer`
+10. `short`
+
+---
+
+## 3. ストア本文（Description — HTML / Markdown 両対応・英日併記）
+
+以下をそのまま Description エディタに貼り付けてください。
+
+```markdown
+### Snap. Glide. Knock Them Off the Desk.
+
+Remember classroom **Ruler Wars**—pressing a plastic pencil cap onto the corner of your ruler, bending the acrylic, and snapping the cap off the edge to send your ruler flying across the desk?
+
+**RULER FLICK** recreates that tactile childhood micro-sport with **zero text, zero tutorials**, and a surprisingly deep **3D Rigid-Body + Micro-Spatial Packet Environment Simulation**.
+
+---
+
+### Key Features
+
+* **Tactile "Edge-Snap" Controls**: Press down anywhere on your ruler with a translucent pencil cap to anchor and bend it. Drag across the ruler's edge to unleash stored elastic energy, eccentric spin torque, and vertical hop!
+* **Emergent Micro-Spatial Desk Physics**: Thousands of invisible spatial packets simulate surface gloss, wood grain scratches, crosswinds, temperature, and humidity in real time:
+  * **Air-Cushion Hydroplaning**: Launch flat and fast over glossy surfaces to ride a compressed air layer like an air-hockey puck.
+  * **Venturi Snap-Braking**: Cross a deep scratch or drop below critical speed and feel negative pressure suck your ruler to a sudden stop.
+  * **Condensation Water-Film Grip**: Shelter behind a cold water bottle where moisture condenses—surface tension locks rulers into an immovable fortress (unless blasted dry at high speed!).
+  * **Sunbeam Thermals**: Ride warm window sunbeams for extended glide and 3D ramp-ups over enemy rulers.
+* **True 3D Thin-Plate Collisions**: Tapered acrylic bevels wedge underneath opponents to flip them up, ride over their backs, or flip 180 degrees upside down.
+* **5 Handcrafted Desk Stages**: Battle against Standard Acrylic, Whip-Thin PET, Eccentric Set-Square, Curved Protractor, and the Heavy Aluminum Boss Ruler.
+* **100% Procedural Audio & Vector Visuals**: Crisp Web Audio synthesizer snaps, acrylic clacks, and air-slide whooshes—all packed into a crisp standalone Windows executable.
+
+---
+
+### 日本語紹介 / Japanese Overview
+
+**『RULER FLICK』**は、小学生時代の休み時間に誰もが熱中した**「定規戦争（えんぴつキャップで定規の端を押さえて弾き、相手の定規を机から落とす遊び）」**を、**言語説明ゼロの直感UI × 軽量3D薄板物理 × 高解像度「空間パケット」環境シミュレーション**で再現したPC向けマイクロゲームです。
+
+* **押し付け＆縁越えスナップ（Edge-Snap）操作**: 定規の上をえんぴつキャップで押さえて弓なりにしならせ、エッジを外れた瞬間に「パシッ！」と弾き飛ばす手触りを完全再現。押さえる位置によって激しいスピンやホップが変化します。
+* **机の「環境」を読む空間パケット物理**:
+  * **エアクッション滑走＆負圧急停止**: ツヤのある机面では空気の層に乗って「スーッ」と滑り、深い傷や減速時に「ピタッ」と吸い付いて止まります。
+  * **風裏の結露（水膜吸着）**: 冷たい水筒の影（無風地帯）に発生する微細な結露エリアでは、水の表面張力で定規が強力に吸着します。
+  * **陽だまり上昇気流＆3D潜り込み**: 日光スポットでの浮揚や、薄いテーパーエッジで相手の下に滑り込んで持ち上げる立体バトルが創発します。
+* **全5ステージ収録**: 直定規・薄型PET・三角定規・分度器・重戦車アルミ定規ボスが待ち受ける5つの机環境を攻略しよう！（Windows 64bit スタンドアロン `.exe` 同梱・`F11` フルスクリーン対応）
+```
+
+---
+
+## 4. itch.io ページ用カスタム CSS（Edit Theme -> Custom CSS）
+
+```css
+/* RULER FLICK - Clean Acrylic & Warm Desk Theme */
+body {
+  background-color: #12151c;
+  color: #e9f1fa;
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+.wrapper {
+  background: linear-gradient(180deg, #1b212c 0%, #151922 100%);
+  border: 1px solid rgba(110, 200, 255, 0.22);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+.game_title {
+  letter-spacing: 0.06em;
+  color: #70c8ff;
+  text-shadow: 0 2px 16px rgba(80, 185, 255, 0.35);
+}
+
+.formatted_description h3 {
+  color: #7ad0ff;
+  border-left: 4px solid #38a8ff;
+  padding-left: 12px;
+  margin-top: 1.6em;
+}
+
+.formatted_description hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  margin: 1.8em 0;
+}
+
+.buy_btn, .button {
+  background: linear-gradient(135deg, #2b9aff 0%, #1a73e8 100%) !important;
+  border-radius: 8px !important;
+  font-weight: 700 !important;
+  box-shadow: 0 4px 16px rgba(43, 154, 255, 0.4);
+}
+```

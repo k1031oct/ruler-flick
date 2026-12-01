@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.tools/
+desktop/bin/
+desktop/obj/
+desktop/bundle.html
+desktop/app.ico
+.env
+.env.local
+*.log

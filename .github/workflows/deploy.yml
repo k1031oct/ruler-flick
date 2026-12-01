@@ -1,0 +1,58 @@
+name: Build & Deploy to itch.io
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate store cover assets
+        run: npm run generate:assets
+
+      - name: Build Windows standalone package (dist/win-64)
+        run: npm run build:win
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruler-flick-win-64
+          path: dist/win-64/
+
+      - name: Install itch.io butler CLI
+        shell: pwsh
+        run: |
+          $butlerZip = Join-Path $env:RUNNER_TEMP "butler.zip"
+          $butlerDir = Join-Path $env:RUNNER_TEMP "butler"
+          Invoke-WebRequest -Uri "https://broth.itch.zone/butler/windows-amd64/LATEST/archive/default" -OutFile $butlerZip
+          Expand-Archive -Path $butlerZip -DestinationPath $butlerDir -Force
+          echo "$butlerDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Deploy to itch.io via butler
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          ITCH_USER: ${{ secrets.ITCH_USER }}
+          ITCH_GAME: ${{ vars.ITCH_GAME || 'ruler-flick' }}
+          ITCH_CHANNEL: 'win-64'
+        run: npm run deploy
