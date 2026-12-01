@@ -75,7 +75,40 @@ Remember classroom **Ruler Wars**—pressing a plastic pencil cap onto the corne
 
 ---
 
-## 4. itch.io ページ用カスタム CSS（Edit Theme -> Custom CSS）
+## 4. ページデザイン設定（Edit Theme の4色設定 ＆ Custom CSS）
+
+ストアページの **Edit theme** ボタンから以下の4色を設定するだけで、ゲーム画面と統一されたデザインになります：
+
+* **Background**（外側の背景色）: `#12151c`
+* **Background 2**（本文枠の背景色）: `#1b212c`
+* **Text**（文字色）: `#e9f1fa`
+* **Links / Accent**（ボタン・リンク色）: `#2b9aff`
+
+また、Description の **`< >`（HTMLモード）** にそのまま貼り付けられる HTML 版は以下です：
+
+```html
+<h3>Snap. Glide. Knock Them Off the Desk.</h3>
+<p>Remember classroom <strong>Ruler Wars</strong>—pressing a plastic pencil cap onto the corner of your ruler, bending the acrylic, and snapping the cap off the edge to send your ruler flying across the desk?</p>
+<p><strong>RULER FLICK</strong> recreates that tactile childhood micro-sport with <strong>zero text, zero tutorials</strong>, and a deep <strong>3D Rigid-Body + Micro-Spatial Packet Environment Simulation</strong>.</p>
+<hr>
+<h3>Key Features</h3>
+<ul>
+  <li><strong>Tactile "Edge-Snap" Controls</strong>: Press down anywhere on your ruler with a translucent pencil cap to anchor and bend it. Drag across the ruler's edge to unleash stored elastic energy, spin torque, and vertical hop!</li>
+  <li><strong>Emergent Micro-Spatial Desk Physics</strong>: Air-Cushion Glide, Venturi Snap-Braking on scratches, Condensation Water-Film Grip behind cold water bottles, and Sunbeam Thermals.</li>
+  <li><strong>5 Handcrafted Desk Stages</strong>: Battle against Standard Acrylic, Whip-Thin PET, Eccentric Set-Square, Curved Protractor, and the Heavy Aluminum Boss Ruler.</li>
+  <li><strong>100% Procedural Audio &amp; Vector Visuals</strong>: Crisp Web Audio synthesizer snaps, acrylic clacks, and air-slide whooshes in a standalone Windows executable (<code>F11</code> for fullscreen).</li>
+</ul>
+<hr>
+<h3>日本語紹介 / Japanese Overview</h3>
+<p><strong>『RULER FLICK』</strong>は、小学生時代の休み時間に誰もが熱中した<strong>「定規戦争」</strong>を、<strong>言語説明ゼロの直感UI × 軽量3D薄板物理 × 高解像度「空間パケット」環境シミュレーション</strong>で再現したPC向けマイクロゲームです。</p>
+<ul>
+  <li><strong>押し付け＆縁越えスナップ操作</strong>: 定規の上をえんぴつキャップで押さえてしならせ、エッジを外れた瞬間に「パシッ！」と弾き飛ばす手触りを完全再現。</li>
+  <li><strong>机の「環境」を読む空間パケット物理</strong>: エアクッション滑走、負圧急停止、水筒の影の結露（水膜吸着）、陽だまり上昇気流がリアルタイムに創発。</li>
+  <li><strong>全5ステージ収録</strong>: 5種の個性的な定規ライバル＆ボスを机から弾き落とそう！（<code>F11</code>キーでフルスクリーン切替対応）</li>
+</ul>
+```
+
+（CSS 有効化済みアカウント向け Custom CSS）:
 
 ```css
 /* RULER FLICK - Clean Acrylic & Warm Desk Theme */

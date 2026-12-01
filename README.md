@@ -1,5 +1,8 @@
 # RULER FLICK
 
+* **itch.io Store**: https://k1031oct.itch.io/ruler-flick
+* **GitHub Repository**: https://github.com/k1031oct/FirstGamePackage
+
 小学生時代の「定規戦争（えんぴつキャップで定規の端を押し付けて弾き、相手の定規を机から落とす遊び）」を、**真俯瞰2.5D/3Dハイブリッド物理演算 ＋ 弾性曲がり（しなり） ＋ 高解像度「空間パケット（Spatial Packet Field）」環境・流体シミュレーション**で再現した、言語説明ゼロのPC向け物理演算マイクロゲームです。
 
 ---
