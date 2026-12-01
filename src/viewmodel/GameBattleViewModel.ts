@@ -1,21 +1,37 @@
 import { AIController, type AIShotPlan } from '../core/AIController';
-import type { CapSpecId, PencilSpecId } from '../core/EquipmentCatalog';
-import { extractEulerAndFlip, PhysicsWorld } from '../core/PhysicsWorld';
-import type { RulerSpec, RulerSpecId, Vec2 } from '../core/RulerModels';
+import { FIXED_DT, extractEulerAndFlip, PhysicsWorld, type Owner } from '../core/PhysicsWorld';
+import { freshSeed, mixSeed, PRNG } from '../core/PRNG';
+import { ReplayEngine, type ReplayPayload, type TurnShotRecord } from '../core/ReplayEngine';
 import { SoundEngine } from '../core/SoundEngine';
 import { isPointInConvexPolygon, SpatialPacketGrid } from '../core/SpatialPacketGrid';
-import type { StageConfig } from '../core/StageData';
+import type { NpcCharacterDef } from '../data/CharacterCatalog';
+import {
+  OWNER_ACCENT,
+  type Loadout,
+  type RulerSpec,
+  type StationeryCategory,
+  type Vec2,
+  type VisualRuler
+} from '../data/StationeryCatalog';
+import type { StageConfig } from '../data/StageData';
 import type { UiActionPayload } from '../input/SnapController';
+import { SetupPhaseManager, type DraftPlacement } from '../modes/SetupPhaseManager';
+import { VersusManager, type VersusSubMode } from '../modes/VersusManager';
+import { P2PConnector, type P2PWireMessage } from '../network/P2PConnector';
+import type { GifExporter } from '../render/GifExporter';
 import type { PlayerProgressRepository } from '../repository/PlayerProgressRepository';
+import type { RulePresetRepository } from '../repository/RulePresetRepository';
 import type { RulerSpecRepository } from '../repository/RulerSpecRepository';
 import type { StageEnvironmentRepository } from '../repository/StageEnvironmentRepository';
+import { EconomyCalculator } from '../state/EconomyCalculator';
+import { RulePresetStore, type GameRuleConfig } from '../state/RulePresetStore';
 import type {
   ActiveModal,
   FloatingCalloutItem,
   GameBattleUiState,
   ObstacleRenderState,
   RulerRenderState,
-  ShopTab,
+  ScreenRoute,
   TurnPhase,
   TutorialTab,
   VisualEffectItem,
@@ -36,19 +52,60 @@ interface MutableEffect {
 }
 
 /**
- * ゲーム全体のバトル・ポイント経済・装備ショップ・図解ガイド・フローティング説明を統括する ViewModel (MVVM v2.0)
+ * Master V2.0 ルート ViewModel (MVVM + Repository / 完全決定論的物理統合)
  */
 export class GameBattleViewModel {
+  private route: ScreenRoute = 'HOME';
+  private activeModal: ActiveModal = 'NONE';
+  private tutorialTab: TutorialTab = 'CONTROLS';
+  private shopCategory: StationeryCategory = 'RULERS';
+  private ruleEditTarget: 'SOLO' | 'VERSUS' = 'SOLO';
+  private statusToast: { text: string; ageSec: number } | null = null;
+
+  private matchSeed = 12345;
+  private turnCounter = 0;
   private currentStageNumber = 1;
   private stageConfig!: StageConfig;
+  private activeRules!: GameRuleConfig;
+  private opponentNpc: NpcCharacterDef | null = null;
+  private p2Loadout!: Loadout;
+
   private packetGrid!: SpatialPacketGrid;
   private physicsWorld!: PhysicsWorld;
   private readonly aiController = new AIController();
+  private readonly setupManager = new SetupPhaseManager();
+  private readonly versusManager = new VersusManager();
+  private readonly p2pConnector = new P2PConnector();
+  private readonly replayEngine = new ReplayEngine();
 
-  private activeModal: ActiveModal = 'NONE';
-  private tutorialTab: TutorialTab = 'CONTROLS';
-  private shopTab: ShopTab = 'RULERS';
-  private showAllCallouts = false;
+  private isVersusMode = false;
+  private isReplayPlayback = false;
+  private replayShotQueue: TurnShotRecord[] = [];
+  private replayWaitTimer = 0;
+
+  private turnPhase: TurnPhase = 'AIM';
+  private activeActor: Owner = 'P1';
+  private nextActorAfterSettle: Owner = 'P2';
+  private matchWinner: Owner | null = null;
+
+  private simAccumSec = 0;
+  private simFrameCounter = 0;
+  private settleTimerSec = 0;
+  private simElapsedSec = 0;
+  private phaseTimerSec = 0;
+  private cpuShotPlan: AIShotPlan | null = null;
+
+  private hitStopRemainingMs = 0;
+  private shakeIntensity = 0;
+  private shakePhase = 0;
+
+  private pointerWorld: Vec2 = { x: 0, y: -12 };
+  private pointerScreen: Vec2 = { x: 640, y: 420 };
+  private chargeAnchorLocal: Vec2 = { x: 0, y: 0 };
+  private chargeLaunchDirWorld: Vec2 = { x: 0, y: 1 };
+  private chargeBendRatio = 0;
+  private chargeEdgeProximity = 0;
+  private prevCreakRatio = 0;
 
   private lastPointDelta: { delta: number; reason: 'WIN' | 'LOSE' | null; ageSec: number } = {
     delta: 0,
@@ -56,96 +113,253 @@ export class GameBattleViewModel {
     ageSec: 99
   };
 
-  private turnPhase: TurnPhase = 'PLAYER_AIM';
-  private activeActor: 'PLAYER' | 'CPU' = 'PLAYER';
-  private nextActorAfterSettle: 'PLAYER' | 'CPU' = 'CPU';
-
-  private hitStopRemainingMs = 0;
-  private shakeIntensity = 0;
-  private shakePhase = 0;
-
-  private settleTimerSec = 0;
-  private simElapsedSec = 0;
-  private phaseTimerSec = 0;
-  private cpuShotPlan: AIShotPlan | null = null;
-
-  private pointerWorld: Vec2 = { x: 0, y: -18 };
-  private pointerScreen: Vec2 = { x: 400, y: 400 };
-  private chargeAnchorLocal: Vec2 = { x: 0, y: 0 };
-  private chargeLaunchDirWorld: Vec2 = { x: 0, y: 1 };
-  private chargeBendRatio = 0;
-  private chargeEdgeProximity = 0;
-  private prevCreakRatio = 0;
-
+  private showAllCallouts = false;
   private fallProgressMap = new Map<string, number>();
   private effects: MutableEffect[] = [];
   private nextEffectId = 1;
   private trailSpawnAccum = 0;
 
+  // 研究モード制御状態
+  private researchPlaying = false;
+  private researchSpeed: 0.25 | 0.5 | 1.0 = 0.25;
+  private researchCursor = 0;
+  private showPressureHeatmap = true;
+  private showWindCondensationMap = false;
+  private showTrajectoryVectors = true;
+  private shareCopiedFlashSec = 0;
+  private gifExporting = false;
+
   public constructor(
     private readonly stageRepo: StageEnvironmentRepository,
     private readonly rulerRepo: RulerSpecRepository,
     private readonly progressRepo: PlayerProgressRepository,
-    private readonly soundEngine: SoundEngine
+    private readonly ruleRepo: RulePresetRepository,
+    private readonly soundEngine: SoundEngine,
+    private readonly gifExporter?: GifExporter
   ) {
+    this.p2pConnector.onMessage((msg) => this.handleP2PMessage(msg));
+
     const profile = this.progressRepo.getProfile();
     if (!profile.tutorialSeen) {
       this.activeModal = 'TUTORIAL';
       this.tutorialTab = 'CONTROLS';
     }
-    this.loadStage(profile.unlockedStage);
+    this.enterHomeSandbox();
   }
 
   /**
-   * 指定ステージを初期化し、現在装備中のプレイヤー定規で盤面を構築する
+   * 起動時の URL パラメータ (?replay=...) があれば決定論的リプレイ再生を開始する
    */
-  public loadStage(stageNumber: number): void {
-    this.currentStageNumber = Math.max(1, Math.min(this.stageRepo.getTotalStages(), stageNumber));
-    this.stageConfig = this.stageRepo.getStageConfig(this.currentStageNumber);
-    this.packetGrid = new SpatialPacketGrid(this.stageConfig);
-    this.physicsWorld = new PhysicsWorld(this.stageConfig, this.packetGrid);
+  public tryStartFromReplayParam(searchStr: string): boolean {
+    const payload = ReplayEngine.parseFromParam(searchStr);
+    if (!payload) return false;
+    this.startReplayPlayback(payload);
+    return true;
+  }
 
-    const profile = this.progressRepo.getProfile();
-    const playerSpec = this.rulerRepo.getResolvedRulerSpec(profile.equippedRulerId, 'PLAYER');
+  /**
+   * ホーム画面：マイセットの 2.5D ライブプレビュー＆試し弾きデスクを構築する
+   */
+  public enterHomeSandbox(): void {
+    this.route = 'HOME';
+    this.isVersusMode = false;
+    this.isReplayPlayback = false;
+    this.opponentNpc = null;
+    this.stageConfig = this.stageRepo.getHomeStage();
+    this.activeRules = this.ruleRepo.getRulesForMode('SOLO');
+    this.setupManager.skipDraft();
+    this.versusManager.startMatch('HOTSEAT_PC', 1, 0);
+
+    this.packetGrid = new SpatialPacketGrid(this.stageConfig);
+    this.physicsWorld = new PhysicsWorld(this.stageConfig, this.packetGrid, 'COM');
+
+    const p1Loadout = this.progressRepo.getActiveLoadout();
+    const p1Visual = this.rulerRepo.getVisualRuler(p1Loadout.rulerId, p1Loadout.skinId, 'P1');
     this.physicsWorld.addRuler(
-      'ruler_player',
-      'PLAYER',
-      playerSpec,
+      'ruler_p1',
+      'P1',
+      p1Visual,
       this.stageConfig.playerStart.position,
       this.stageConfig.playerStart.yawRad
     );
 
-    const cpuSpec = this.rulerRepo.getResolvedRulerSpec(this.stageConfig.cpuStart.specId, 'CPU');
-    this.physicsWorld.addRuler(
-      'ruler_cpu',
-      'CPU',
-      cpuSpec,
-      this.stageConfig.cpuStart.position,
-      this.stageConfig.cpuStart.yawRad
-    );
-
-    for (const obs of this.stageConfig.obstacles) {
-      const obsSpec = this.rulerRepo.getObstacleSpec(obs.kind);
-      this.physicsWorld.addObstacle(obs.id, obs.kind, obsSpec, obs.position, obs.yawRad);
-    }
-
-    this.turnPhase = 'PLAYER_AIM';
-    this.activeActor = 'PLAYER';
-    this.nextActorAfterSettle = 'CPU';
-    this.hitStopRemainingMs = 0;
-    this.shakeIntensity = 0;
-    this.settleTimerSec = 0;
-    this.simElapsedSec = 0;
-    this.phaseTimerSec = 0;
-    this.cpuShotPlan = null;
-    this.chargeBendRatio = 0;
-    this.chargeEdgeProximity = 0;
-    this.fallProgressMap.clear();
+    this.turnPhase = 'AIM';
+    this.activeActor = 'P1';
+    this.matchWinner = null;
     this.effects = [];
+    this.fallProgressMap.clear();
     this.soundEngine.updateSlide(0, 0);
   }
 
-  // --- UI / Input Handlers ---
+  /**
+   * ソロステージバトルを開始する
+   */
+  public startSoloBattle(stageNumber: number, customSeed?: number): void {
+    this.route = 'BATTLE';
+    this.isVersusMode = false;
+    this.isReplayPlayback = false;
+    this.currentStageNumber = Math.max(1, Math.min(this.stageRepo.getTotalStages(), stageNumber));
+    this.stageConfig = this.stageRepo.getStageConfig(this.currentStageNumber);
+    this.opponentNpc = this.stageRepo.getNpc(this.stageConfig.npcId);
+    this.p2Loadout = this.stageRepo.getNpcLoadout(this.stageConfig.npcId);
+    this.activeRules = this.ruleRepo.getRulesForMode('SOLO');
+    this.matchSeed = customSeed ?? freshSeed();
+
+    this.versusManager.startMatch('HOTSEAT_PC', this.activeRules.roundsToWin, this.activeRules.turnTimeLimitSec);
+    this.initRoundOrDraft();
+  }
+
+  /**
+   * 2P対戦を開始する
+   */
+  public startVersusBattle(subMode: VersusSubMode, customSeed?: number, stageNumber = 6): void {
+    this.route = 'BATTLE';
+    this.isVersusMode = true;
+    this.isReplayPlayback = false;
+    this.currentStageNumber = stageNumber;
+    this.stageConfig = this.stageRepo.getStageConfig(stageNumber);
+    this.opponentNpc = null;
+    // 2Pの装備はプレイヤーと同ランクの色違いスキンを適用
+    const p1 = this.progressRepo.getActiveLoadout();
+    this.p2Loadout = {
+      ...p1,
+      skinId: p1.skinId === 'skin_neon_yellow' ? 'skin_cosmic_holo' : 'skin_neon_yellow'
+    };
+    this.activeRules = this.ruleRepo.getRulesForMode('VERSUS');
+    this.matchSeed = customSeed ?? freshSeed();
+
+    this.versusManager.startMatch(subMode, this.activeRules.roundsToWin, this.activeRules.turnTimeLimitSec);
+    this.initRoundOrDraft();
+  }
+
+  private startReplayPlayback(payload: ReplayPayload): void {
+    this.route = 'BATTLE';
+    this.activeModal = 'NONE';
+    this.isReplayPlayback = true;
+    this.isVersusMode = false;
+    this.matchSeed = payload.seed;
+    this.currentStageNumber = Math.max(1, Math.min(25, payload.stageNumber));
+    this.stageConfig = this.stageRepo.getStageConfig(this.currentStageNumber);
+    this.opponentNpc = this.stageRepo.getNpc(this.stageConfig.npcId);
+    this.p2Loadout = payload.p2Loadout;
+    this.activeRules = RulePresetStore.decodeRuleCode(payload.ruleCode) ?? this.ruleRepo.getRulesForMode('SOLO');
+    this.replayShotQueue = [...payload.shots];
+    this.replayWaitTimer = 0.45;
+
+    this.setupManager.skipDraft();
+    this.versusManager.startMatch('HOTSEAT_PC', this.activeRules.roundsToWin, 0);
+    this.spawnBattleWorld(payload.p1Loadout, payload.p2Loadout, payload.drafts);
+  }
+
+  private initRoundOrDraft(): void {
+    const p1Loadout = this.progressRepo.getActiveLoadout();
+    this.matchWinner = null;
+    this.turnCounter = 0;
+
+    if (this.activeRules.draftEnabled) {
+      this.setupManager.startDraft(
+        mixSeed(this.matchSeed, this.versusManager.p1Score + this.versusManager.p2Score),
+        this.stageConfig,
+        this.isVersusMode,
+        this.opponentNpc ?? undefined
+      );
+      this.spawnBattleWorld(p1Loadout, this.p2Loadout, []);
+      this.turnPhase = 'SETUP_DRAFT';
+    } else {
+      this.setupManager.skipDraft();
+      this.spawnBattleWorld(p1Loadout, this.p2Loadout, []);
+    }
+  }
+
+  /**
+   * ルール設定とドラフト配置結果を反映して決定論的物理ワールドを構築する
+   */
+  private spawnBattleWorld(
+    p1Loadout: Loadout,
+    p2Loadout: Loadout,
+    drafts: ReadonlyArray<DraftPlacement>
+  ): void {
+    const effectiveStage: StageConfig = this.activeRules.windEnabled
+      ? this.stageConfig
+      : { ...this.stageConfig, baseWind: { x: 0, y: 0 } };
+
+    this.packetGrid = new SpatialPacketGrid(effectiveStage, {
+      condensationEnabled: this.activeRules.condensationEnabled,
+      snapDownEnabled: this.activeRules.snapDownEnabled,
+      thermalEnabled: this.activeRules.thermalEnabled
+    });
+    this.physicsWorld = new PhysicsWorld(effectiveStage, this.packetGrid, this.activeRules.fallCriterion);
+
+    const p1Vis = this.rulerRepo.getVisualRuler(p1Loadout.rulerId, p1Loadout.skinId, 'P1');
+    const p2Vis = this.rulerRepo.getVisualRuler(p2Loadout.rulerId, p2Loadout.skinId, 'P2');
+
+    this.physicsWorld.addRuler(
+      'ruler_p1',
+      'P1',
+      p1Vis,
+      effectiveStage.playerStart.position,
+      effectiveStage.playerStart.yawRad
+    );
+    this.physicsWorld.addRuler(
+      'ruler_p2',
+      'P2',
+      p2Vis,
+      effectiveStage.cpuStart.position,
+      effectiveStage.cpuStart.yawRad
+    );
+
+    for (const obs of effectiveStage.obstacles) {
+      this.physicsWorld.addObstacle(
+        obs.id,
+        obs.kind,
+        this.rulerRepo.getObstacleSpec(obs.kind),
+        obs.position,
+        obs.yawRad,
+        null
+      );
+    }
+
+    // ドラフト配置オブジェクトの反映（下敷きブースト床・水滴スポイト結露源含む）
+    drafts.forEach((d, idx) => {
+      const spec = this.rulerRepo.getObstacleSpec(d.kind);
+      this.physicsWorld.addObstacle(`draft_${d.owner}_${idx}`, d.kind, spec, d.position, d.yawRad, d.owner);
+      if (d.kind === 'boost_sheet') {
+        this.packetGrid.applyBoostPad(d.position.x, d.position.y, spec.sizeX ?? 11, spec.sizeY ?? 7, d.yawRad);
+      } else if (d.kind === 'water_dropper') {
+        this.packetGrid.addHumiditySource(d.position.x, d.position.y, 13.0);
+      }
+    });
+
+    // 空間パケット初期ウォームアップ（水筒・スポイト風下の結露生成）
+    this.packetGrid.warmUp(this.physicsWorld.getShadowSources(), 24);
+
+    this.replayEngine.beginRecording({
+      seed: this.matchSeed,
+      stageNumber: this.currentStageNumber,
+      rules: this.activeRules,
+      p1Loadout,
+      p2Loadout,
+      drafts
+    });
+
+    this.gifExporter?.clearBuffer();
+    this.simAccumSec = 0;
+    this.simFrameCounter = 0;
+    this.settleTimerSec = 0;
+    this.simElapsedSec = 0;
+    this.phaseTimerSec = 0;
+    this.fallProgressMap.clear();
+    this.effects = [];
+
+    this.activeActor = 'P1';
+    this.turnPhase = 'AIM';
+    this.versusManager.onTurnStarted('P1');
+    this.recordCurrentResearchFrame();
+  }
+
+  // =========================================================================
+  // 入力・UI アクション・キーボード補助・P2P ハンドラ
+  // =========================================================================
 
   public onFirstInteraction(): void {
     this.soundEngine.unlockAndResume();
@@ -156,145 +370,434 @@ export class GameBattleViewModel {
     this.pointerScreen = screenPos;
   }
 
-  public toggleCallouts(): void {
-    this.showAllCallouts = !this.showAllCallouts;
-    this.soundEngine.playUiClick();
+  public onDraftBoardTap(worldPos: Vec2): boolean {
+    if (this.route !== 'BATTLE' || this.turnPhase !== 'SETUP_DRAFT' || this.activeModal !== 'NONE') {
+      return false;
+    }
+    const ok = this.setupManager.placeOrMoveAt(worldPos, this.stageConfig);
+    if (ok) {
+      this.soundEngine.playPress();
+    }
+    return ok;
   }
 
-  public openOrCloseModal(modal: ActiveModal): void {
-    if (this.activeModal === modal) {
-      this.closeModal();
-    } else {
-      this.activeModal = modal;
-      this.soundEngine.playUiClick();
+  public handleKeyDown(key: string): void {
+    if (key === 'Escape') {
+      if (this.activeModal !== 'NONE') {
+        this.onUiAction({ type: 'CLOSE_MODAL' });
+      }
+      return;
+    }
+    if (key === 'Tab') {
+      this.onUiAction({ type: 'TOGGLE_CALLOUTS' });
+      return;
+    }
+    if (this.route === 'BATTLE' && this.turnPhase === 'AIM' && this.activeModal === 'NONE') {
+      this.versusManager.handleKeyDown(key, this.activeActor);
     }
   }
 
-  public closeModal(): void {
-    if (this.activeModal === 'TUTORIAL') {
-      this.progressRepo.markTutorialSeen();
-    }
-    if (this.activeModal !== 'NONE') {
-      this.activeModal = 'NONE';
-      this.soundEngine.playUiClick();
+  public handleKeyUp(key: string): void {
+    if (this.route !== 'BATTLE' || this.turnPhase !== 'AIM' || this.activeModal !== 'NONE') return;
+    const activeRuler = this.physicsWorld.rulers.find((r) => r.owner === this.activeActor);
+    if (!activeRuler) return;
+    const shot = this.versusManager.handleKeyUp(key, this.activeActor, activeRuler.spec.length);
+    if (shot) {
+      this.executeActorShot(this.activeActor, shot.anchorLocal, shot.launchDirWorld, shot.chargePower, true);
     }
   }
 
   public onUiAction(action: UiActionPayload): void {
     switch (action.type) {
+      case 'NAVIGATE': {
+        this.soundEngine.playUiClick();
+        this.activeModal = 'NONE';
+        if (action.route === 'HOME') {
+          this.p2pConnector.disconnect();
+          this.enterHomeSandbox();
+        } else {
+          this.route = action.route;
+        }
+        break;
+      }
+
+      case 'OPEN_MODAL': {
+        this.soundEngine.playUiClick();
+        if (action.modal === 'RESEARCH') {
+          const total = this.replayEngine.getFrames().length;
+          this.researchCursor = Math.max(0, total - 1);
+          this.researchPlaying = false;
+        }
+        this.activeModal = action.modal;
+        break;
+      }
+
+      case 'CLOSE_MODAL': {
+        if (this.activeModal === 'TUTORIAL') {
+          this.progressRepo.markTutorialSeen();
+        }
+        this.activeModal = 'NONE';
+        this.soundEngine.playUiClick();
+        break;
+      }
+
       case 'TOGGLE_MUTE': {
         this.soundEngine.toggleMute();
         break;
       }
-      case 'OPEN_MODAL': {
-        this.openOrCloseModal(action.modal);
-        break;
-      }
-      case 'CLOSE_MODAL': {
-        this.closeModal();
-        break;
-      }
+
       case 'TOGGLE_CALLOUTS': {
-        this.toggleCallouts();
+        this.showAllCallouts = !this.showAllCallouts;
+        this.soundEngine.playUiClick();
         break;
       }
+
       case 'SET_TUTORIAL_TAB': {
         this.tutorialTab = action.tab;
         this.soundEngine.playUiClick();
         break;
       }
-      case 'SET_SHOP_TAB': {
-        this.shopTab = action.tab;
+
+      case 'SET_SHOP_CATEGORY': {
+        this.shopCategory = action.category;
         this.soundEngine.playUiClick();
         break;
       }
+
       case 'BUY_OR_EQUIP': {
-        this.handleBuyOrEquip(action.category, action.itemId);
+        this.handleShopTransaction(action.category, action.itemId);
         break;
       }
-      case 'SELECT_STAGE': {
-        const unlocked = this.progressRepo.getProfile().unlockedStage;
-        if (action.stageNumber <= unlocked) {
+
+      case 'SELECT_SOLO_STAGE': {
+        if (action.stageNumber <= this.progressRepo.getProfile().unlockedStage) {
           this.soundEngine.playUiClick();
-          this.activeModal = 'NONE';
-          this.loadStage(action.stageNumber);
+          this.startSoloBattle(action.stageNumber);
         } else {
           this.soundEngine.playUiDeny();
+        }
+        break;
+      }
+
+      case 'START_VERSUS': {
+        this.soundEngine.playUiClick();
+        this.startVersusBattle(action.subMode);
+        break;
+      }
+
+      case 'P2P_CREATE_ROOM': {
+        this.soundEngine.playUiClick();
+        void this.p2pConnector.createRoom().then((pin) => {
+          this.showToast(`4桁ルーム作成完了: PIN [${pin}]`);
+        });
+        break;
+      }
+
+      case 'P2P_JOIN_PIN_PROMPT': {
+        const pin = typeof window !== 'undefined' && window.prompt ? window.prompt('4桁の合言葉PINを入力:', '') : null;
+        if (pin && pin.trim()) {
+          this.p2pConnector.joinByPin(pin.trim());
+          this.showToast(`PIN [${pin.trim()}] へ接続中...`);
+        }
+        break;
+      }
+
+      case 'P2P_COPY_OFFER': {
+        const token = this.p2pConnector.getLocalSignalToken() || this.p2pConnector.getRoomPin();
+        this.copyToClipboard(token);
+        this.showToast('招待コードをコピーしました');
+        break;
+      }
+
+      case 'P2P_PASTE_TOKEN_PROMPT': {
+        const token =
+          typeof window !== 'undefined' && window.prompt ? window.prompt('相手の接続コードを貼り付け:', '') : null;
+        if (token && token.trim()) {
+          if (this.p2pConnector.getRole() === 'HOST') {
+            void this.p2pConnector.applyAnswerToken(token.trim()).then((ok) => {
+              this.showToast(ok ? 'P2P接続が開通しました！' : '無効なコードです');
+            });
+          } else {
+            void this.p2pConnector.acceptOfferAndCreateAnswer(token.trim()).then((ans) => {
+              if (ans) {
+                this.copyToClipboard(ans);
+                this.showToast('応答コードをコピーしました！ホストに渡してください');
+              }
+            });
+          }
+        }
+        break;
+      }
+
+      case 'DRAFT_SELECT_KIND': {
+        this.setupManager.selectCandidate(action.kind);
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'DRAFT_ROTATE': {
+        this.setupManager.rotateCurrent(action.deltaRad);
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'DRAFT_READY': {
+        this.soundEngine.playUiClick();
+        const isLocal2P = this.isVersusMode && this.versusManager.subMode !== 'P2P_ONLINE';
+        const snapBefore = this.setupManager.getSnapshot();
+        const allReady = this.setupManager.confirmReady(isLocal2P);
+
+        if (this.isVersusMode && this.versusManager.subMode === 'P2P_ONLINE') {
+          this.p2pConnector.send({ type: 'DRAFT_COMMIT', placement: snapBefore.p1Placement });
+        }
+
+        if (allReady) {
+          this.spawnBattleWorld(
+            this.progressRepo.getActiveLoadout(),
+            this.p2Loadout,
+            this.setupManager.getFinalPlacements()
+          );
+        }
+        break;
+      }
+
+      case 'SET_RULE_TARGET': {
+        this.ruleEditTarget = action.target;
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'TOGGLE_RULE_BOOL': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
+        this.ruleRepo.updateRules(this.ruleEditTarget, { [action.key]: !cur[action.key] });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'CYCLE_RULE_ROUNDS': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
+        const next = cur.roundsToWin === 1 ? 2 : cur.roundsToWin === 2 ? 3 : 1;
+        this.ruleRepo.updateRules(this.ruleEditTarget, { roundsToWin: next });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'CYCLE_RULE_TIMER': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
+        const order: Array<0 | 10 | 20 | 30> = [0, 10, 20, 30];
+        const next = order[(order.indexOf(cur.turnTimeLimitSec) + 1) % order.length];
+        this.ruleRepo.updateRules(this.ruleEditTarget, { turnTimeLimitSec: next });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'TOGGLE_RULE_FALL': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
+        this.ruleRepo.updateRules(this.ruleEditTarget, {
+          fallCriterion: cur.fallCriterion === 'COM' ? 'EDGE_TOUCH' : 'COM'
+        });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'CYCLE_RULE_MULT': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
+        const order: Array<0.5 | 1.0 | 2.0> = [0.5, 1.0, 2.0];
+        const next = order[(order.indexOf(cur.pointMultiplier) + 1) % order.length];
+        this.ruleRepo.updateRules(this.ruleEditTarget, { pointMultiplier: next });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'APPLY_RULE_PRESET': {
+        this.ruleRepo.applyPreset(this.ruleEditTarget, action.presetId);
+        this.soundEngine.playUiClick();
+        this.showToast('プリセットを適用しました');
+        break;
+      }
+
+      case 'SAVE_RULE_PRESET': {
+        const n = this.ruleRepo.getState().presets.length + 1;
+        this.ruleRepo.saveAsPreset(this.ruleEditTarget, `マイルール#${n}`);
+        this.soundEngine.playPurchase();
+        this.showToast('現在の設定をプリセット保存しました');
+        break;
+      }
+
+      case 'COPY_RULE_CODE': {
+        const code = this.ruleRepo.exportCode(this.ruleEditTarget);
+        this.copyToClipboard(code);
+        this.soundEngine.playUiClick();
+        this.showToast(`ルールコード [${code}] をコピーしました`);
+        break;
+      }
+
+      case 'IMPORT_RULE_CODE_PROMPT': {
+        const raw = typeof window !== 'undefined' && window.prompt ? window.prompt('ルールコードを入力 (例: RF2-1F-1-0-0-10):', '') : null;
+        if (raw) {
+          const ok = this.ruleRepo.importCode(this.ruleEditTarget, raw);
+          if (ok) {
+            this.soundEngine.playPurchase();
+            this.showToast('ルールコードを読み込みました！');
+          } else {
+            this.soundEngine.playUiDeny();
+            this.showToast('無効なルールコードです');
+          }
+        }
+        break;
+      }
+
+      case 'RESEARCH_TOGGLE_PLAY': {
+        this.researchPlaying = !this.researchPlaying;
+        if (this.researchPlaying && this.researchCursor >= this.replayEngine.getFrames().length - 1) {
+          this.researchCursor = 0;
+        }
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'RESEARCH_STEP_FRAME': {
+        this.researchPlaying = false;
+        const maxIdx = Math.max(0, this.replayEngine.getFrames().length - 1);
+        this.researchCursor = Math.max(0, Math.min(maxIdx, Math.floor(this.researchCursor) + action.delta));
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'RESEARCH_CYCLE_SPEED': {
+        this.researchSpeed = this.researchSpeed === 0.25 ? 0.5 : this.researchSpeed === 0.5 ? 1.0 : 0.25;
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'RESEARCH_SEEK_RATIO': {
+        this.researchPlaying = false;
+        const maxIdx = Math.max(0, this.replayEngine.getFrames().length - 1);
+        this.researchCursor = Math.round(action.ratio * maxIdx);
+        break;
+      }
+
+      case 'RESEARCH_TOGGLE_LAYER': {
+        if (action.layer === 'PRESSURE') this.showPressureHeatmap = !this.showPressureHeatmap;
+        else if (action.layer === 'WIND_WET') this.showWindCondensationMap = !this.showWindCondensationMap;
+        else this.showTrajectoryVectors = !this.showTrajectoryVectors;
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'SHARE_REPLAY_URL': {
+        const url = this.replayEngine.exportShareUrl();
+        this.copyToClipboard(url);
+        this.shareCopiedFlashSec = 2.0;
+        this.soundEngine.playPurchase();
+        this.showToast('リプレイURLをクリップボードにコピーしました！');
+        break;
+      }
+
+      case 'EXPORT_BEST_GIF': {
+        this.gifExporting = true;
+        const ok = this.gifExporter?.exportBestShotGif() ?? false;
+        this.gifExporting = false;
+        if (ok) {
+          this.soundEngine.playPurchase();
+          this.showToast('ベストショット GIF を保存しました！');
+        } else {
+          this.showToast('録画フレームがまだありません');
+        }
+        break;
+      }
+
+      case 'REMATCH_OR_NEXT': {
+        this.soundEngine.playUiClick();
+        if (this.isVersusMode) {
+          this.startVersusBattle(this.versusManager.subMode);
+        } else if (action.nextStage) {
+          this.startSoloBattle(this.currentStageNumber + 1);
+        } else {
+          this.startSoloBattle(this.currentStageNumber);
         }
         break;
       }
     }
   }
 
-  private handleBuyOrEquip(category: 'RULERS' | 'PENCILS' | 'CAPS', itemId: string): void {
-    if (category === 'RULERS') {
-      const spec = this.rulerRepo.getRulerSpec(itemId as RulerSpecId);
-      const res = this.progressRepo.buyOrEquipRuler(spec.id, spec.pricePt);
-      if (!res.success) {
-        this.soundEngine.playUiDeny();
-        return;
-      }
-      if (res.purchased) this.soundEngine.playPurchase();
-      else this.soundEngine.playUiClick();
-      // 装備定規が変わったら現在ステージを再構築して新定規を即座に盤面へ反映
-      this.loadStage(this.currentStageNumber);
-      return;
-    }
+  private handleShopTransaction(category: StationeryCategory, itemId: string): void {
+    let price = 0;
+    if (category === 'RULERS') price = this.rulerRepo.getRulerSpec(itemId as never).pricePt;
+    else if (category === 'SKINS') price = this.rulerRepo.getSkin(itemId as never).pricePt;
+    else if (category === 'PENCILS') price = this.rulerRepo.getPencilSpec(itemId as never).pricePt;
+    else price = this.rulerRepo.getCapSpec(itemId as never).pricePt;
 
-    if (category === 'PENCILS') {
-      const spec = this.rulerRepo.getPencilSpec(itemId as PencilSpecId);
-      const res = this.progressRepo.buyOrEquipPencil(spec.id, spec.pricePt);
-      if (!res.success) {
-        this.soundEngine.playUiDeny();
-        return;
-      }
-      if (res.purchased) this.soundEngine.playPurchase();
-      else this.soundEngine.playUiClick();
-      return;
-    }
-
-    const spec = this.rulerRepo.getCapSpec(itemId as CapSpecId);
-    const res = this.progressRepo.buyOrEquipCap(spec.id, spec.pricePt);
+    const res = this.progressRepo.buyOrEquipItem(category, itemId, price);
     if (!res.success) {
       this.soundEngine.playUiDeny();
       return;
     }
     if (res.purchased) this.soundEngine.playPurchase();
     else this.soundEngine.playUiClick();
+
+    if (this.route === 'HOME') {
+      this.enterHomeSandbox();
+    }
   }
 
-  public queryPlayerRulerTarget(): {
+  private handleP2PMessage(msg: P2PWireMessage): void {
+    if (msg.type === 'HELLO_INIT') {
+      this.p2Loadout = msg.loadout;
+      this.activeRules = RulePresetStore.decodeRuleCode(msg.ruleCode) ?? this.ruleRepo.getRulesForMode('VERSUS');
+      this.startVersusBattle('P2P_ONLINE', msg.seed, msg.stageNumber);
+      return;
+    }
+    if (msg.type === 'DRAFT_COMMIT') {
+      const allReady = this.setupManager.applyRemotePlacement(msg.placement);
+      if (allReady) {
+        this.spawnBattleWorld(
+          this.progressRepo.getActiveLoadout(),
+          this.p2Loadout,
+          this.setupManager.getFinalPlacements()
+        );
+      }
+      return;
+    }
+    if (msg.type === 'TURN_SHOT') {
+      this.executeActorShot('P2', msg.shot.anchorLocal, msg.shot.launchDirWorld, msg.shot.chargePower, false);
+    }
+  }
+
+  public queryInteractiveRuler(): {
     canInteract: boolean;
     spec: RulerSpec;
     position: Vec2;
     yaw: number;
     maxChargeScale: number;
   } | null {
-    if (this.activeModal !== 'NONE') {
-      return null;
-    }
-    if (this.turnPhase === 'ALL_CLEAR') {
-      this.activeModal = 'STAGE_SELECT';
-      return null;
+    if (this.activeModal !== 'NONE' || this.isReplayPlayback) return null;
+    if (this.route !== 'HOME' && this.route !== 'BATTLE') return null;
+
+    if (this.route === 'BATTLE') {
+      if (this.turnPhase !== 'AIM' && this.turnPhase !== 'CHARGING') return null;
+      if (!this.isVersusMode && this.activeActor !== 'P1') return null;
+      if (this.isVersusMode && this.versusManager.subMode === 'P2P_ONLINE' && this.activeActor !== 'P1') return null;
     }
 
-    const player = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
-    if (!player) return null;
-    const { yaw } = extractEulerAndFlip(player.body.quaternion);
-    const capSpec = this.rulerRepo.getCapSpec(this.progressRepo.getProfile().equippedCapId);
+    const targetOwner: Owner = this.route === 'HOME' ? 'P1' : this.activeActor;
+    const ruler = this.physicsWorld.rulers.find((r) => r.owner === targetOwner);
+    if (!ruler) return null;
+
+    const { yaw } = extractEulerAndFlip(ruler.body.quaternion);
+    const capSpec = this.rulerRepo.getCapSpec(this.progressRepo.getActiveLoadout().capId);
 
     return {
-      canInteract: this.turnPhase === 'PLAYER_AIM' || this.turnPhase === 'PLAYER_CHARGING',
-      spec: player.spec,
-      position: { x: player.body.position.x, y: player.body.position.y },
+      canInteract: true,
+      spec: ruler.spec,
+      position: { x: ruler.body.position.x, y: ruler.body.position.y },
       yaw,
       maxChargeScale: capSpec.maxChargeScale
     };
   }
 
   public onAnchorDown(anchorLocal: Vec2): void {
-    if (this.activeModal !== 'NONE' || this.turnPhase !== 'PLAYER_AIM') return;
-    this.turnPhase = 'PLAYER_CHARGING';
+    this.turnPhase = 'CHARGING';
     this.chargeAnchorLocal = anchorLocal;
     this.chargeBendRatio = 0;
     this.chargeEdgeProximity = 0;
@@ -309,7 +812,7 @@ export class GameBattleViewModel {
     bendRatio: number;
     distanceToEdgeRatio: number;
   }): void {
-    if (this.turnPhase !== 'PLAYER_CHARGING') return;
+    if (this.turnPhase !== 'CHARGING') return;
     this.chargeAnchorLocal = params.anchorLocal;
     this.chargeLaunchDirWorld = params.launchDirWorld;
     this.chargeBendRatio = params.bendRatio;
@@ -321,87 +824,174 @@ export class GameBattleViewModel {
     }
   }
 
-  public onEdgeSnapFire(params: {
-    anchorLocal: Vec2;
-    launchDirWorld: Vec2;
-    chargePower: number;
-  }): void {
-    if (this.turnPhase !== 'PLAYER_CHARGING') return;
-
-    const profile = this.progressRepo.getProfile();
-    const pencil = this.rulerRepo.getPencilSpec(profile.equippedPencilId);
-    const cap = this.rulerRepo.getCapSpec(profile.equippedCapId);
-
-    this.physicsWorld.applyEdgeSnapImpulse(
-      'ruler_player',
-      params.anchorLocal,
-      params.launchDirWorld,
-      params.chargePower,
-      {
-        powerScale: pencil.powerScale * cap.powerScale,
-        spinTorqueScale: pencil.spinTorqueScale,
-        hopZScale: cap.hopZScale
-      }
-    );
-    this.soundEngine.playFlick(Math.min(1, params.chargePower));
-    this.shakeIntensity = Math.max(this.shakeIntensity, params.chargePower * 0.25);
-
-    this.chargeBendRatio = 0;
-    this.chargeEdgeProximity = 0;
-    this.turnPhase = 'SIMULATING';
-    this.nextActorAfterSettle = 'CPU';
-    this.settleTimerSec = 0;
-    this.simElapsedSec = 0;
+  public onEdgeSnapFire(params: { anchorLocal: Vec2; launchDirWorld: Vec2; chargePower: number }): void {
+    if (this.turnPhase !== 'CHARGING') return;
+    const actor: Owner = this.route === 'HOME' ? 'P1' : this.activeActor;
+    this.executeActorShot(actor, params.anchorLocal, params.launchDirWorld, params.chargePower, true);
   }
 
   public onCancelCharge(): void {
-    if (this.turnPhase === 'PLAYER_CHARGING') {
-      this.turnPhase = 'PLAYER_AIM';
+    if (this.turnPhase === 'CHARGING') {
+      this.turnPhase = 'AIM';
       this.chargeBendRatio = 0;
       this.chargeEdgeProximity = 0;
     }
   }
 
-  // --- Main Frame Update ---
+  private executeActorShot(
+    actor: Owner,
+    anchorLocal: Vec2,
+    launchDirWorld: Vec2,
+    chargePower: number,
+    broadcastIfP2P: boolean
+  ): void {
+    const loadout = actor === 'P1' ? this.progressRepo.getActiveLoadout() : this.p2Loadout ?? this.progressRepo.getActiveLoadout();
+    const pencil = this.rulerRepo.getPencilSpec(loadout.pencilId);
+    const cap = this.rulerRepo.getCapSpec(loadout.capId);
+
+    const rulerId = actor === 'P1' ? 'ruler_p1' : 'ruler_p2';
+    this.physicsWorld.applyEdgeSnapImpulse(rulerId, anchorLocal, launchDirWorld, chargePower, {
+      powerScale: pencil.powerScale * cap.powerScale,
+      spinTorqueScale: pencil.spinTorqueScale,
+      hopZScale: cap.hopZScale
+    });
+
+    this.soundEngine.playFlick(Math.min(1, chargePower));
+    this.shakeIntensity = Math.max(this.shakeIntensity, chargePower * 0.25);
+
+    if (this.route === 'BATTLE' && !this.isReplayPlayback) {
+      const shotRec: TurnShotRecord = { actor, anchorLocal, launchDirWorld, chargePower };
+      this.replayEngine.recordShot(shotRec);
+      if (broadcastIfP2P && this.isVersusMode && this.versusManager.subMode === 'P2P_ONLINE') {
+        this.p2pConnector.send({ type: 'TURN_SHOT', shot: shotRec });
+      }
+    }
+
+    this.chargeBendRatio = 0;
+    this.chargeEdgeProximity = 0;
+    this.turnPhase = 'SIMULATING';
+    this.nextActorAfterSettle = actor === 'P1' ? 'P2' : 'P1';
+    this.settleTimerSec = 0;
+    this.simElapsedSec = 0;
+    this.turnCounter++;
+  }
+
+  // =========================================================================
+  // メインフレーム更新 (固定ステップ 1/60s 決定論的進行)
+  // =========================================================================
 
   public update(dtSec: number): GameBattleUiState {
     const dt = Math.min(0.05, Math.max(0.001, dtSec));
     this.shakePhase += dt * 48.0;
     this.shakeIntensity *= Math.exp(-10.0 * dt);
     this.lastPointDelta.ageSec += dt;
+    this.shareCopiedFlashSec = Math.max(0, this.shareCopiedFlashSec - dt);
+    if (this.statusToast) {
+      this.statusToast.ageSec += dt;
+      if (this.statusToast.ageSec > 2.5) this.statusToast = null;
+    }
 
-    // モーダルオープン中は物理を一時停止し環境アニメーションのみ緩やかに維持
-    if (this.activeModal !== 'NONE') {
+    // P2Pロビーで HOST が接続成立した瞬間、バトル初期化パケットを送出して開始
+    if (
+      this.route === 'VERSUS_LOBBY' &&
+      this.p2pConnector.getStatus() === 'CONNECTED' &&
+      this.p2pConnector.getRole() === 'HOST'
+    ) {
+      const seed = freshSeed();
+      const ruleCode = this.ruleRepo.exportCode('VERSUS');
+      this.p2pConnector.send({
+        type: 'HELLO_INIT',
+        seed,
+        stageNumber: 6,
+        ruleCode,
+        loadout: this.progressRepo.getActiveLoadout()
+      });
+      this.startVersusBattle('P2P_ONLINE', seed, 6);
+    }
+
+    // 研究モード再生中のカーソル進行
+    if (this.activeModal === 'RESEARCH') {
+      if (this.researchPlaying) {
+        const frames = this.replayEngine.getFrames();
+        this.researchCursor += dt * 60 * this.researchSpeed;
+        if (this.researchCursor >= frames.length - 1) {
+          this.researchCursor = Math.max(0, frames.length - 1);
+          this.researchPlaying = false;
+        }
+      }
       this.soundEngine.updateSlide(0, 0);
       return this.buildUiState();
     }
 
+    if (this.activeModal !== 'NONE' || this.route === 'SOLO_SELECT' || this.route === 'VERSUS_LOBBY') {
+      this.soundEngine.updateSlide(0, 0);
+      return this.buildUiState();
+    }
+
+    // ホーム画面のライブ試し弾き更新
+    if (this.route === 'HOME') {
+      this.stepDeterministicPhysics(dt, false);
+      const r1 = this.physicsWorld.rulers[0];
+      if (r1 && r1.isFallen) {
+        this.enterHomeSandbox();
+      } else if (this.turnPhase === 'SIMULATING' && this.physicsWorld.areAllBodiesSettled()) {
+        this.turnPhase = 'AIM';
+      }
+      return this.buildUiState();
+    }
+
+    // バトル画面
     if (this.hitStopRemainingMs > 0) {
       this.hitStopRemainingMs = Math.max(0, this.hitStopRemainingMs - dt * 1000);
       this.updateEffects(dt * 0.25);
       return this.buildUiState();
     }
 
+    const isHumanAim = this.turnPhase === 'AIM' || this.turnPhase === 'CHARGING';
+    const vsTick = this.versusManager.update(dt, isHumanAim && !this.isReplayPlayback);
+    if (vsTick.timedOut && isHumanAim) {
+      // 制限時間切れ時は微弱ショットでターン交代
+      this.executeActorShot(this.activeActor, { x: 0, y: 0 }, { x: 0, y: this.activeActor === 'P1' ? 1 : -1 }, 0.12, true);
+    }
+
+    // リプレイ再生時の自動ショット発火
+    if (this.isReplayPlayback && (this.turnPhase === 'AIM' || this.turnPhase === 'CPU_THINKING')) {
+      this.replayWaitTimer -= dt;
+      if (this.replayWaitTimer <= 0 && this.replayShotQueue.length > 0) {
+        const nextShot = this.replayShotQueue.shift()!;
+        this.activeActor = nextShot.actor;
+        this.executeActorShot(nextShot.actor, nextShot.anchorLocal, nextShot.launchDirWorld, nextShot.chargePower, false);
+      }
+    }
+
     switch (this.turnPhase) {
-      case 'PLAYER_AIM':
-      case 'PLAYER_CHARGING': {
-        this.stepPhysicsAndSyncAudio(dt);
+      case 'SETUP_DRAFT': {
+        break;
+      }
+
+      case 'AIM':
+      case 'CHARGING': {
+        this.stepDeterministicPhysics(dt, false);
         break;
       }
 
       case 'CPU_THINKING': {
-        this.stepPhysicsAndSyncAudio(dt);
+        this.stepDeterministicPhysics(dt, false);
+        if (this.isReplayPlayback) break;
         this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 0.42) {
-          const cpu = this.physicsWorld.rulers.find((r) => r.owner === 'CPU');
-          const player = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
+        if (this.phaseTimerSec >= 0.38) {
+          const cpu = this.physicsWorld.rulers.find((r) => r.owner === 'P2');
+          const player = this.physicsWorld.rulers.find((r) => r.owner === 'P1');
           if (cpu && player) {
+            const shotRng = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 101));
             this.cpuShotPlan = this.aiController.computeBestShot(
               cpu,
               player,
               this.physicsWorld.obstacles,
               this.packetGrid,
-              this.stageConfig
+              this.stageConfig,
+              this.opponentNpc?.persona ?? 'balanced',
+              shotRng
             );
             this.chargeAnchorLocal = this.cpuShotPlan.anchorLocal;
             this.chargeLaunchDirWorld = this.cpuShotPlan.launchDirWorld;
@@ -415,32 +1005,15 @@ export class GameBattleViewModel {
       }
 
       case 'CPU_CHARGING': {
-        this.stepPhysicsAndSyncAudio(dt);
+        this.stepDeterministicPhysics(dt, false);
         this.phaseTimerSec += dt;
-        const chargeDuration = 0.46;
-        const progress = Math.min(1.0, this.phaseTimerSec / chargeDuration);
+        const progress = Math.min(1, this.phaseTimerSec / 0.44);
         const plan = this.cpuShotPlan;
         if (plan) {
           this.chargeBendRatio = progress * plan.chargePower;
           this.chargeEdgeProximity = progress;
-          if (progress > 0.35 && progress < 0.75) {
-            this.soundEngine.playCreak(this.chargeBendRatio);
-          }
-          if (progress >= 1.0) {
-            this.physicsWorld.applyEdgeSnapImpulse(
-              'ruler_cpu',
-              plan.anchorLocal,
-              plan.launchDirWorld,
-              plan.chargePower
-            );
-            this.soundEngine.playFlick(plan.chargePower);
-            this.shakeIntensity = Math.max(this.shakeIntensity, plan.chargePower * 0.25);
-            this.chargeBendRatio = 0;
-            this.chargeEdgeProximity = 0;
-            this.turnPhase = 'SIMULATING';
-            this.nextActorAfterSettle = 'PLAYER';
-            this.settleTimerSec = 0;
-            this.simElapsedSec = 0;
+          if (progress >= 1) {
+            this.executeActorShot('P2', plan.anchorLocal, plan.launchDirWorld, plan.chargePower, false);
           }
         }
         break;
@@ -448,10 +1021,10 @@ export class GameBattleViewModel {
 
       case 'SIMULATING': {
         this.simElapsedSec += dt;
-        this.stepPhysicsAndSyncAudio(dt);
+        this.stepDeterministicPhysics(dt, true);
 
-        const fallen = this.checkFallenRuler();
-        if (fallen) {
+        const fallenOwner = this.checkFallenOwner();
+        if (fallenOwner) {
           this.turnPhase = 'ROUND_FALLING';
           this.phaseTimerSec = 0;
           this.soundEngine.updateSlide(0, 0);
@@ -462,10 +1035,13 @@ export class GameBattleViewModel {
 
         if (this.physicsWorld.areAllBodiesSettled() || this.simElapsedSec > 6.5) {
           this.settleTimerSec += dt;
-          if (this.settleTimerSec >= 0.22 || this.simElapsedSec > 6.5) {
+          if (this.settleTimerSec >= 0.20 || this.simElapsedSec > 6.5) {
             this.soundEngine.updateSlide(0, 0);
             this.activeActor = this.nextActorAfterSettle;
-            this.turnPhase = this.activeActor === 'PLAYER' ? 'PLAYER_AIM' : 'CPU_THINKING';
+            this.versusManager.onTurnStarted(this.activeActor);
+            this.replayWaitTimer = 0.4;
+            this.turnPhase =
+              !this.isVersusMode && this.activeActor === 'P2' ? 'CPU_THINKING' : 'AIM';
             this.phaseTimerSec = 0;
           }
         } else {
@@ -475,59 +1051,35 @@ export class GameBattleViewModel {
       }
 
       case 'ROUND_FALLING': {
-        this.stepPhysicsAndSyncAudio(dt);
+        this.stepDeterministicPhysics(dt, true);
         this.phaseTimerSec += dt;
         for (const r of this.physicsWorld.rulers) {
           if (r.isFallen) {
-            const prev = this.fallProgressMap.get(r.id) ?? 0;
-            this.fallProgressMap.set(r.id, Math.min(1, prev + dt * 2.1));
+            this.fallProgressMap.set(r.id, Math.min(1, (this.fallProgressMap.get(r.id) ?? 0) + dt * 2.2));
           }
         }
-        if (this.phaseTimerSec >= 0.62) {
-          const cpuRuler = this.physicsWorld.rulers.find((r) => r.owner === 'CPU');
-          const playerRuler = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
-          const isWin = Boolean(cpuRuler?.isFallen && !playerRuler?.isFallen);
+        if (this.phaseTimerSec >= 0.60) {
+          const p2Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen);
+          const p1Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen);
+          const roundWinner: Owner = p2Fallen && !p1Fallen ? 'P1' : 'P2';
+          const res = this.versusManager.recordRoundWinner(roundWinner);
 
-          this.soundEngine.playResult(isWin);
-          this.phaseTimerSec = 0;
-
-          if (isWin) {
-            const pencil = this.rulerRepo.getPencilSpec(this.progressRepo.getProfile().equippedPencilId);
-            const rawReward = this.stageConfig.rewardPoints * pencil.winPointBonusScale;
-            const { actualDelta } = this.progressRepo.recordWin(this.currentStageNumber, rawReward);
-            this.lastPointDelta = { delta: actualDelta, reason: 'WIN', ageSec: 0 };
-
-            if (this.currentStageNumber >= this.stageRepo.getTotalStages()) {
-              this.turnPhase = 'ALL_CLEAR';
-            } else {
-              this.turnPhase = 'STAGE_CLEAR';
-            }
+          if (!res.matchWinner) {
+            // 次のラウンドへ進む（2本/3本先取設定時）
+            this.soundEngine.playResult(roundWinner === 'P1');
+            this.initRoundOrDraft();
           } else {
-            const { actualDelta } = this.progressRepo.recordLoss(this.stageConfig.penaltyPoints);
-            this.lastPointDelta = { delta: actualDelta, reason: 'LOSE', ageSec: 0 };
-            this.turnPhase = 'STAGE_FAIL';
+            this.matchWinner = res.matchWinner;
+            this.soundEngine.playResult(res.matchWinner === 'P1');
+            this.settleMatchEconomy(res.matchWinner === 'P1');
+            this.turnPhase = 'MATCH_RESULT';
+            this.phaseTimerSec = 0;
           }
         }
         break;
       }
 
-      case 'STAGE_CLEAR': {
-        this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 1.45) {
-          this.loadStage(this.currentStageNumber + 1);
-        }
-        break;
-      }
-
-      case 'STAGE_FAIL': {
-        this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 1.35) {
-          this.loadStage(this.currentStageNumber);
-        }
-        break;
-      }
-
-      case 'ALL_CLEAR': {
+      case 'MATCH_RESULT': {
         this.phaseTimerSec += dt;
         break;
       }
@@ -537,18 +1089,87 @@ export class GameBattleViewModel {
     return this.buildUiState();
   }
 
-  private stepPhysicsAndSyncAudio(dt: number): void {
-    const events = this.physicsWorld.step(dt);
+  /**
+   * レベル差 ΔL に基づく偏差ポイント経済の精算
+   */
+  private settleMatchEconomy(didP1Win: boolean): void {
+    if (this.isReplayPlayback) return;
 
+    const playerRank = EconomyCalculator.loadoutRank(this.progressRepo.getActiveLoadout());
+    const opponentLevel = this.isVersusMode
+      ? EconomyCalculator.loadoutRank(this.p2Loadout)
+      : (this.opponentNpc?.level ?? 1);
+
+    const calc = EconomyCalculator.calculateMatchDelta({
+      opponentLevel,
+      playerRank,
+      pointMultiplier: this.activeRules.pointMultiplier
+    });
+
+    if (didP1Win) {
+      const stageToCredit = this.isVersusMode ? 0 : this.currentStageNumber;
+      const { actualDelta } = this.progressRepo.recordWin(stageToCredit, calc.winRewardPt);
+      this.lastPointDelta = { delta: actualDelta, reason: 'WIN', ageSec: 0 };
+    } else {
+      const { actualDelta } = this.progressRepo.recordLoss(calc.losePenaltyPt);
+      this.lastPointDelta = { delta: actualDelta, reason: 'LOSE', ageSec: 0 };
+    }
+  }
+
+  private stepDeterministicPhysics(dt: number, recordResearch: boolean): void {
+    this.simAccumSec += dt;
+    let steps = 0;
+    while (this.simAccumSec >= FIXED_DT && steps < 4) {
+      this.simAccumSec -= FIXED_DT;
+      steps++;
+      const events = this.physicsWorld.stepFixed();
+      this.handlePhysicsStepEvents(events);
+      if (recordResearch) {
+        this.recordCurrentResearchFrame();
+      }
+    }
+  }
+
+  private recordCurrentResearchFrame(): void {
+    this.replayEngine.pushResearchFrame({
+      frameIndex: this.simFrameCounter++,
+      rulers: this.physicsWorld.rulers.map((r) => {
+        const rot = extractEulerAndFlip(r.body.quaternion);
+        return {
+          id: r.id,
+          owner: r.owner,
+          pos: { x: r.body.position.x, y: r.body.position.y, z: r.body.position.z },
+          vel: { x: r.body.velocity.x, y: r.body.velocity.y, z: r.body.velocity.z },
+          yaw: rot.yaw,
+          pitch: rot.pitch,
+          roll: rot.roll,
+          isFlipped: rot.isFlipped,
+          bendRatio: Math.sin(r.bendOscillationPhase) * r.bendOscillationAmp * 0.75,
+          airRatio: r.packetSummary.airRatio,
+          negSnapRatio: r.packetSummary.negativeSnapRatio,
+          wetRatio: r.packetSummary.wetRatio,
+          thermalRatio: r.packetSummary.thermalLiftRatio,
+          angVelZ: r.body.angularVelocity.z
+        };
+      }),
+      obstacles: this.physicsWorld.obstacles
+        .filter((o) => o.body !== null)
+        .map((o) => ({
+          id: o.id,
+          pos: { x: o.body!.position.x, y: o.body!.position.y, z: o.body!.position.z },
+          yaw: extractEulerAndFlip(o.body!.quaternion).yaw
+        }))
+    });
+  }
+
+  private handlePhysicsStepEvents(events: ReturnType<PhysicsWorld['stepFixed']>): void {
     for (const imp of events.impacts) {
       this.soundEngine.playHit(imp.intensity);
       this.shakeIntensity = Math.max(this.shakeIntensity, imp.intensity * 0.85);
-      if (imp.triggerHitStop) {
-        this.hitStopRemainingMs = 40;
-      }
+      if (imp.triggerHitStop) this.hitStopRemainingMs = 40;
       for (let i = 0; i < 6; i++) {
-        const ang = (Math.PI * 2 * i) / 6 + Math.random() * 0.5;
-        const sp = 8 + Math.random() * 18 * imp.intensity;
+        const ang = (Math.PI * 2 * i) / 6 + 0.2;
+        const sp = 10 + 16 * imp.intensity;
         this.spawnEffect('hit_spark', imp.position.x, imp.position.y, Math.cos(ang) * sp, Math.sin(ang) * sp, 0.35, 0.24, 'rgba(255, 248, 210, 0.92)');
       }
     }
@@ -556,10 +1177,9 @@ export class GameBattleViewModel {
     for (const snap of events.snapDowns) {
       this.soundEngine.playSnapDown(snap.isWet);
       if (snap.isWet) {
-        for (let i = 0; i < 9; i++) {
-          const ang = Math.random() * Math.PI * 2;
-          const sp = 5 + Math.random() * 14;
-          this.spawnEffect('wet_splash', snap.position.x, snap.position.y, Math.cos(ang) * sp, Math.sin(ang) * sp, 0.28 + Math.random() * 0.22, 0.38, 'rgba(155, 228, 255, 0.88)');
+        for (let i = 0; i < 8; i++) {
+          const ang = (Math.PI * 2 * i) / 8;
+          this.spawnEffect('wet_splash', snap.position.x, snap.position.y, Math.cos(ang) * 11, Math.sin(ang) * 11, 0.34, 0.36, 'rgba(155, 228, 255, 0.88)');
         }
       } else {
         this.spawnEffect('snap_ring', snap.position.x, snap.position.y, 0, 0, 3.5, 0.34, 'rgba(215, 242, 255, 0.65)');
@@ -568,11 +1188,9 @@ export class GameBattleViewModel {
 
     let maxSlideSpeed = 0;
     let dominantAirRatio = 0;
-    this.trailSpawnAccum += dt;
-    const canSpawnTrail = this.trailSpawnAccum >= 0.022;
-    if (canSpawnTrail) {
-      this.trailSpawnAccum = 0;
-    }
+    this.trailSpawnAccum += FIXED_DT;
+    const canTrail = this.trailSpawnAccum >= 0.024;
+    if (canTrail) this.trailSpawnAccum = 0;
 
     for (const r of this.physicsWorld.rulers) {
       if (r.isFallen) continue;
@@ -581,17 +1199,16 @@ export class GameBattleViewModel {
         maxSlideSpeed = sp;
         dominantAirRatio = r.packetSummary.airRatio;
       }
-
-      if (canSpawnTrail && sp > 16.0 && r.packetSummary.airRatio > 0.32) {
+      if (canTrail && sp > 16 && r.packetSummary.airRatio > 0.32) {
         this.spawnEffect(
           'air_trail',
-          r.body.position.x + (Math.random() - 0.5) * 1.6,
-          r.body.position.y + (Math.random() - 0.5) * 1.6,
+          r.body.position.x,
+          r.body.position.y,
           -r.body.velocity.x * 0.08,
           -r.body.velocity.y * 0.08,
-          1.4 + r.packetSummary.airRatio * 1.4,
-          0.28,
-          r.owner === 'PLAYER' ? 'rgba(130, 215, 255, 0.34)' : 'rgba(255, 190, 130, 0.34)'
+          1.4 + r.packetSummary.airRatio * 1.3,
+          0.26,
+          r.owner === 'P1' ? 'rgba(130, 215, 255, 0.34)' : 'rgba(255, 190, 130, 0.34)'
         );
       }
     }
@@ -603,11 +1220,9 @@ export class GameBattleViewModel {
     }
   }
 
-  private checkFallenRuler(): 'PLAYER' | 'CPU' | null {
-    const cpu = this.physicsWorld.rulers.find((r) => r.owner === 'CPU');
-    const player = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
-    if (cpu?.isFallen) return 'CPU';
-    if (player?.isFallen) return 'PLAYER';
+  private checkFallenOwner(): Owner | null {
+    if (this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen) return 'P2';
+    if (this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen) return 'P1';
     return null;
   }
 
@@ -621,21 +1236,8 @@ export class GameBattleViewModel {
     maxAge: number,
     color: string
   ): void {
-    if (this.effects.length > 140) {
-      this.effects.shift();
-    }
-    this.effects.push({
-      id: this.nextEffectId++,
-      kind,
-      x,
-      y,
-      vx,
-      vy,
-      radius,
-      age: 0,
-      maxAge,
-      color
-    });
+    if (this.effects.length > 140) this.effects.shift();
+    this.effects.push({ id: this.nextEffectId++, kind, x, y, vx, vy, radius, age: 0, maxAge, color });
   }
 
   private updateEffects(dt: number): void {
@@ -654,179 +1256,135 @@ export class GameBattleViewModel {
   }
 
   /**
-   * 盤面上の定規・障害物・空間環境スポットに対するフローティング特徴説明を抽出する
+   * 5段階スペックバー付きフローティング解説対象を抽出する
    */
-  private computeActiveCallouts(
+  private computeCallouts(
     rulers: ReadonlyArray<RulerRenderState>,
     obstacles: ReadonlyArray<ObstacleRenderState>
   ): ReadonlyArray<FloatingCalloutItem> {
     if (
       this.activeModal !== 'NONE' ||
-      this.turnPhase === 'PLAYER_CHARGING' ||
+      this.turnPhase === 'CHARGING' ||
       this.turnPhase === 'SIMULATING' ||
-      this.turnPhase === 'ROUND_FALLING'
+      this.turnPhase === 'ROUND_FALLING' ||
+      this.turnPhase === 'MATCH_RESULT'
     ) {
       return [];
     }
 
-    // [i] 一括表示モード：ステージ上の主要オブジェクトすべての説明ピンを返す
     if (this.showAllCallouts) {
-      const all: FloatingCalloutItem[] = [];
-      for (const r of rulers) {
-        all.push({
-          id: `callout_${r.id}`,
-          title: `${r.owner === 'PLAYER' ? '自機' : '敵機'}: ${r.spec.name}`,
-          badge: r.spec.badge,
-          summary: r.spec.summary,
-          accentColor: r.owner === 'PLAYER' ? '#58c4ff' : '#ff9248',
-          targetWorld: { x: r.position3D.x, y: r.position3D.y }
-        });
-      }
+      const items: FloatingCalloutItem[] = rulers.map((r) => ({
+        id: `c_${r.id}`,
+        title: r.spec.name,
+        iconKind: 'ruler',
+        accentColor: OWNER_ACCENT[r.owner],
+        targetWorld: { x: r.position3D.x, y: r.position3D.y },
+        stats5: r.spec.stats5
+      }));
       for (const o of obstacles) {
-        all.push({
-          id: `callout_${o.id}`,
-          title: o.name,
-          badge: o.badge,
-          summary: o.summary,
-          accentColor: o.kind === 'water_bottle' ? '#68d4ff' : '#a8c0ff',
-          targetWorld: { x: o.position3D.x, y: o.position3D.y }
+        items.push({
+          id: `c_${o.id}`,
+          title: o.spec.name,
+          iconKind: 'shield',
+          accentColor: '#7bf0ff',
+          targetWorld: { x: o.position3D.x, y: o.position3D.y },
+          stats5: o.spec.stats5
         });
       }
-      if (this.stageConfig.sunbeams.length > 0) {
-        const s = this.stageConfig.sunbeams[0];
-        all.push({
-          id: 'callout_sunbeam',
-          title: '陽だまりサーマル',
-          badge: '上昇気流',
-          summary: '微弱な上昇気流で滑走が伸び、相手への3D乗り上げが起きやすい。',
-          accentColor: '#ffd966',
-          targetWorld: s.center
-        });
-      }
-      if (this.stageConfig.coldSources.length > 0) {
-        const c = this.stageConfig.coldSources[0];
-        all.push({
-          id: 'callout_condensation',
-          title: '結露（水膜吸着）ゾーン',
-          badge: '表面張力ロック',
-          summary: '水筒の風下に発生。水の表面張力で定規がピタッと吸着（超高速通過で乾燥）。',
-          accentColor: '#7be0ff',
-          targetWorld: { x: c.center.x + 5.5, y: c.center.y }
-        });
-      }
-      return all;
+      return items;
     }
 
-    // 通常ホバーモード：マウスカーソル直下のオブジェクトまたは空間現象を1件表示
     const wx = this.pointerWorld.x;
     const wy = this.pointerWorld.y;
 
-    // 1. 定規のホバー判定
     for (const r of rulers) {
       const dx = wx - r.position3D.x;
       const dy = wy - r.position3D.y;
       const c = Math.cos(r.rotation3D.yaw);
       const s = Math.sin(r.rotation3D.yaw);
-      const lx = dx * c + dy * s;
-      const ly = -dx * s + dy * c;
-      if (isPointInConvexPolygon(lx * 0.92, ly * 0.92, r.spec.localPolygon)) {
+      if (isPointInConvexPolygon((dx * c + dy * s) * 0.9, (-dx * s + dy * c) * 0.9, r.spec.localPolygon)) {
         return [
           {
-            id: `hover_${r.id}`,
-            title: `${r.owner === 'PLAYER' ? '【自機】' : '【敵機】'}${r.spec.name}`,
-            badge: r.spec.badge,
-            summary: r.spec.summary,
-            accentColor: r.owner === 'PLAYER' ? '#58c4ff' : '#ff9248',
-            targetWorld: { x: r.position3D.x, y: r.position3D.y }
+            id: `h_${r.id}`,
+            title: r.spec.name,
+            iconKind: 'ruler',
+            accentColor: OWNER_ACCENT[r.owner],
+            targetWorld: { x: r.position3D.x, y: r.position3D.y },
+            stats5: r.spec.stats5
           }
         ];
       }
     }
 
-    // 2. 立体障害物のホバー判定
     for (const o of obstacles) {
-      const dist = Math.hypot(wx - o.position3D.x, wy - o.position3D.y);
-      const hitR = o.kind === 'water_bottle' ? (o.radius ?? 3.6) + 0.8 : 3.4;
-      if (dist <= hitR) {
+      if (Math.hypot(wx - o.position3D.x, wy - o.position3D.y) <= (o.spec.radius ?? 3.4) + 0.8) {
         return [
           {
-            id: `hover_${o.id}`,
-            title: o.name,
-            badge: o.badge,
-            summary: o.summary,
-            accentColor: o.kind === 'water_bottle' ? '#68d4ff' : '#a8c0ff',
-            targetWorld: { x: o.position3D.x, y: o.position3D.y }
+            id: `h_${o.id}`,
+            title: o.spec.name,
+            iconKind: 'shield',
+            accentColor: '#7bf0ff',
+            targetWorld: { x: o.position3D.x, y: o.position3D.y },
+            stats5: o.spec.stats5
           }
         ];
       }
     }
 
-    // 3. 机上の空間パケット創発スポット判定
-    if (
-      Math.abs(wx) <= this.stageConfig.deskWidth * 0.5 &&
-      Math.abs(wy) <= this.stageConfig.deskHeight * 0.5
-    ) {
-      const sample = this.packetGrid.sampleAt(wx, wy);
+    const sample = this.packetGrid.sampleAt(wx, wy);
+    if (sample.inside) {
       if (sample.condensation > 0.24) {
-        return [
-          {
-            id: 'hover_wet',
-            title: '結露（水膜吸着）エリア',
-            badge: '創発：メニスカス吸着',
-            summary: '水筒の風下に生じた微細水膜。表面張力で定規が強力に貼り付く（超高速通過で吹き飛び乾燥）。',
-            accentColor: '#7be0ff',
-            targetWorld: { x: wx, y: wy }
-          }
-        ];
+        return [{ id: 'h_wet', title: '結露水膜エリア', iconKind: 'wet', accentColor: '#7bf0ff', targetWorld: { x: wx, y: wy }, stats5: null }];
+      }
+      if (sample.boost) {
+        return [{ id: 'h_boost', title: '超滑走下敷き床', iconKind: 'boost', accentColor: '#58e8ff', targetWorld: { x: wx, y: wy }, stats5: null }];
+      }
+      if (sample.chem) {
+        return [{ id: 'h_chem', title: '粘着薬品スポット', iconKind: 'chem', accentColor: '#98ff65', targetWorld: { x: wx, y: wy }, stats5: null }];
       }
       if (sample.temperature > 0.68) {
-        return [
-          {
-            id: 'hover_sun',
-            title: '陽だまりサーマル',
-            badge: '創発：上昇気流',
-            summary: '日光で温められた空気膨張スポット。滑走距離が伸び、相手定規の上へ乗り上げやすくなる。',
-            accentColor: '#ffd966',
-            targetWorld: { x: wx, y: wy }
-          }
-        ];
+        return [{ id: 'h_sun', title: '陽だまり上昇気流', iconKind: 'thermal', accentColor: '#ffd966', targetWorld: { x: wx, y: wy }, stats5: null }];
       }
       if (sample.roughness > 0.58) {
-        return [
-          {
-            id: 'hover_scratch',
-            title: '深い傷・木目溝トラップ',
-            badge: '創発：負圧急停止',
-            summary: 'ここを跨ぐとエアクッションの空気が抜け、ベンチュリ負圧で机に吸い付く急ブレーキが発生！',
-            accentColor: '#ff8a65',
-            targetWorld: { x: wx, y: wy }
-          }
-        ];
+        return [{ id: 'h_sc', title: '傷溝・負圧急停止', iconKind: 'scratch', accentColor: '#ff8a65', targetWorld: { x: wx, y: wy }, stats5: null }];
       }
     }
 
     return [];
   }
 
+  private showToast(text: string): void {
+    this.statusToast = { text, ageSec: 0 };
+  }
+
+  private copyToClipboard(text: string): void {
+    try {
+      void navigator?.clipboard?.writeText(text);
+    } catch {
+      // ignore in restricted environments
+    }
+  }
+
   private buildUiState(): GameBattleUiState {
     const profile = this.progressRepo.getProfile();
-    const equippedRulerSpec = this.rulerRepo.getRulerSpec(profile.equippedRulerId);
-    const equippedPencilSpec = this.rulerRepo.getPencilSpec(profile.equippedPencilId);
-    const equippedCapSpec = this.rulerRepo.getCapSpec(profile.equippedCapId);
+    const loadout = this.progressRepo.getActiveLoadout();
+    const equippedRuler = this.rulerRepo.getVisualRuler(loadout.rulerId, loadout.skinId, 'P1');
+    const equippedPencil = this.rulerRepo.getPencilSpec(loadout.pencilId);
+    const equippedCap = this.rulerRepo.getCapSpec(loadout.capId);
+    const playerRank = EconomyCalculator.loadoutRank(loadout);
 
     const rulersSnapshot: RulerRenderState[] = this.physicsWorld.rulers
       .map((r) => {
         const rot = extractEulerAndFlip(r.body.quaternion);
-        const speed = Math.hypot(r.body.velocity.x, r.body.velocity.y);
-
         let bendRatio = 0;
         let anchorLocal: Vec2 = { x: 0, y: 0 };
         let bendDirLocal: Vec2 = r.bendDirectionLocal;
 
-        if (
-          (r.owner === 'PLAYER' && this.turnPhase === 'PLAYER_CHARGING') ||
-          (r.owner === 'CPU' && this.turnPhase === 'CPU_CHARGING')
-        ) {
+        const isChargingThis =
+          (this.turnPhase === 'CHARGING' && r.owner === (this.route === 'HOME' ? 'P1' : this.activeActor)) ||
+          (this.turnPhase === 'CPU_CHARGING' && r.owner === 'P2');
+
+        if (isChargingThis) {
           bendRatio = this.chargeBendRatio;
           anchorLocal = this.chargeAnchorLocal;
           const cosY = Math.cos(-rot.yaw);
@@ -842,100 +1400,156 @@ export class GameBattleViewModel {
         return {
           id: r.id,
           owner: r.owner,
-          spec: r.spec,
-          position3D: {
-            x: r.body.position.x,
-            y: r.body.position.y,
-            z: r.body.position.z
-          },
+          spec: r.spec as VisualRuler,
+          position3D: { x: r.body.position.x, y: r.body.position.y, z: r.body.position.z },
           rotation3D: rot,
-          bendState: {
-            anchorLocal,
-            bendDirLocal,
-            bendRatio
-          },
+          bendState: { anchorLocal, bendDirLocal, bendRatio },
           packetContactSummary: {
             airRatio: r.packetSummary.airRatio,
             isNegativeSnap: r.packetSummary.negativeSnapRatio > 0.28,
             wetRatio: r.packetSummary.wetRatio,
             thermalLift: r.packetSummary.thermalLiftRatio
           },
-          speed,
+          speed: Math.hypot(r.body.velocity.x, r.body.velocity.y),
           fallAnimProgress: this.fallProgressMap.get(r.id) ?? 0
         };
       })
       .sort((a, b) => a.position3D.z - b.position3D.z);
 
+    // 固定障害物 ＋ ドラフトフェーズ中の仮置きプレビューも統合表示
     const obstaclesSnapshot: ObstacleRenderState[] = this.physicsWorld.obstacles.map((o) => {
-      const { yaw } = extractEulerAndFlip(o.body.quaternion);
+      if (o.body) {
+        return {
+          id: o.id,
+          kind: o.kind,
+          spec: o.spec,
+          position3D: { x: o.body.position.x, y: o.body.position.y, z: o.body.position.z },
+          yaw: extractEulerAndFlip(o.body.quaternion).yaw
+        };
+      }
       return {
         id: o.id,
         kind: o.kind,
-        name: o.spec.name,
-        badge: o.spec.badge,
-        summary: o.spec.summary,
-        position3D: {
-          x: o.body.position.x,
-          y: o.body.position.y,
-          z: o.body.position.z
-        },
-        yaw,
-        radius: o.spec.radius,
-        sizeX: o.spec.sizeX,
-        sizeY: o.spec.sizeY,
-        heightZ: o.spec.heightZ
+        spec: o.spec,
+        position3D: { x: o.padPose?.x ?? 0, y: o.padPose?.y ?? 0, z: 0.04 },
+        yaw: o.padPose?.yaw ?? 0
       };
     });
+
+    const draftSnap = this.setupManager.getSnapshot();
+    if (this.turnPhase === 'SETUP_DRAFT' && draftSnap.active) {
+      for (const dp of [draftSnap.p1Placement, draftSnap.p2Placement]) {
+        if (!dp) continue;
+        // ソロ時のNPC配置はバトル開始まで伏せるか表示するか：自分の配置は常に表示
+        if (!this.isVersusMode && dp.owner === 'P2') continue;
+        obstaclesSnapshot.push({
+          id: `preview_${dp.owner}`,
+          kind: dp.kind,
+          spec: this.rulerRepo.getObstacleSpec(dp.kind),
+          position3D: { x: dp.position.x, y: dp.position.y, z: 0.5 },
+          yaw: dp.yawRad
+        });
+      }
+    }
 
     let activeAnchorWorld: Vec2 | null = null;
     let isCpuVirtualCap = false;
     let cursorWorldPos = this.pointerWorld;
 
-    if (this.turnPhase === 'PLAYER_CHARGING' || this.turnPhase === 'CPU_CHARGING') {
-      const targetOwner = this.turnPhase === 'PLAYER_CHARGING' ? 'PLAYER' : 'CPU';
-      const targetRuler = rulersSnapshot.find((r) => r.owner === targetOwner);
-      if (targetRuler) {
-        const c = Math.cos(targetRuler.rotation3D.yaw);
-        const s = Math.sin(targetRuler.rotation3D.yaw);
+    if (this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING') {
+      const targetOwner: Owner =
+        this.turnPhase === 'CPU_CHARGING' ? 'P2' : this.route === 'HOME' ? 'P1' : this.activeActor;
+      const tr = rulersSnapshot.find((r) => r.owner === targetOwner);
+      if (tr) {
+        const c = Math.cos(tr.rotation3D.yaw);
+        const s = Math.sin(tr.rotation3D.yaw);
         activeAnchorWorld = {
-          x: targetRuler.position3D.x + this.chargeAnchorLocal.x * c - this.chargeAnchorLocal.y * s,
-          y: targetRuler.position3D.y + this.chargeAnchorLocal.x * s + this.chargeAnchorLocal.y * c
+          x: tr.position3D.x + this.chargeAnchorLocal.x * c - this.chargeAnchorLocal.y * s,
+          y: tr.position3D.y + this.chargeAnchorLocal.x * s + this.chargeAnchorLocal.y * c
         };
         if (this.turnPhase === 'CPU_CHARGING') {
           isCpuVirtualCap = true;
-          const pullDist = this.chargeBendRatio * 4.5;
+          const pull = this.chargeBendRatio * 4.5;
           cursorWorldPos = {
-            x: activeAnchorWorld.x - this.chargeLaunchDirWorld.x * pullDist,
-            y: activeAnchorWorld.y - this.chargeLaunchDirWorld.y * pullDist
+            x: activeAnchorWorld.x - this.chargeLaunchDirWorld.x * pull,
+            y: activeAnchorWorld.y - this.chargeLaunchDirWorld.y * pull
           };
         }
       }
     }
 
-    const bannerProgress =
-      this.turnPhase === 'STAGE_CLEAR' || this.turnPhase === 'STAGE_FAIL' || this.turnPhase === 'ALL_CLEAR'
-        ? Math.min(1, this.phaseTimerSec / 0.35)
-        : 0;
+    const ruleState = this.ruleRepo.getState();
+    const frames = this.replayEngine.getFrames();
 
     return {
-      stageIndex: this.currentStageNumber,
-      totalStages: this.stageRepo.getTotalStages(),
+      route: this.route,
+      isReplayPlayback: this.isReplayPlayback,
       activeModal: this.activeModal,
       tutorialTab: this.tutorialTab,
-      shopTab: this.shopTab,
+      shopCategory: this.shopCategory,
+      ruleEditTarget: this.ruleEditTarget,
+      statusToast: this.statusToast ? { ...this.statusToast } : null,
+
+      stageIndex: this.currentStageNumber,
+      totalStages: this.stageRepo.getTotalStages(),
+      stageConfig: this.stageConfig,
+      opponentNpc: this.opponentNpc,
+
       playerProfile: profile,
-      equippedRulerSpec,
-      equippedPencilSpec,
-      equippedCapSpec,
-      catalogRulers: this.rulerRepo.getAllRulerSpecs(),
-      catalogPencils: this.rulerRepo.getAllPencilSpecs(),
-      catalogCaps: this.rulerRepo.getAllCapSpecs(),
+      playerRank,
+      activeLoadout: loadout,
+      equippedRuler,
+      equippedPencil,
+      equippedCap,
+
+      catalogRulers: this.rulerRepo.getAllRulers(),
+      catalogSkins: this.rulerRepo.getAllSkins(),
+      catalogPencils: this.rulerRepo.getAllPencils(),
+      catalogCaps: this.rulerRepo.getAllCaps(),
+      draftCatalog: this.rulerRepo.getDraftableObstacles(),
       allStages: this.stageRepo.getAllStageConfigs(),
-      lastPointDelta: { ...this.lastPointDelta },
-      showAllCallouts: this.showAllCallouts,
-      activeCallouts: this.computeActiveCallouts(rulersSnapshot, obstaclesSnapshot),
+
+      soloRules: ruleState.soloRules,
+      versusRules: ruleState.versusRules,
+      rulePresets: ruleState.presets,
+      currentRuleCode: this.ruleRepo.exportCode(this.ruleEditTarget),
+
+      draftState: draftSnap,
+
+      isVersusMode: this.isVersusMode,
+      versusSubMode: this.versusManager.subMode,
+      boardRotationRad: this.route === 'BATTLE' ? this.versusManager.getBoardRotationRad() : 0,
+      p1RoundWins: this.versusManager.p1Score,
+      p2RoundWins: this.versusManager.p2Score,
+      roundsToWin: this.versusManager.roundsToWin,
+      remainingTurnSec: this.versusManager.remainingTurnSec,
+      keyboardAim: this.versusManager.getKeyboardAimState(),
+
+      p2pStatus: this.p2pConnector.getStatus(),
+      p2pRole: this.p2pConnector.getRole(),
+      p2pRoomPin: this.p2pConnector.getRoomPin(),
+      p2pSignalToken: this.p2pConnector.getLocalSignalToken(),
+
       turnPhase: this.turnPhase,
       activeActor: this.activeActor,
+      matchWinner: this.matchWinner,
+      lastPointDelta: { ...this.lastPointDelta },
+
+      showAllCallouts: this.showAllCallouts,
+      activeCallouts: this.computeCallouts(rulersSnapshot, obstaclesSnapshot),
+      research: {
+        isPlaying: this.researchPlaying,
+        speedRate: this.researchSpeed,
+        frameCursor: this.researchCursor,
+        totalFrames: frames.length,
+        showPressureHeatmap: this.showPressureHeatmap,
+        showWindCondensationMap: this.showWindCondensationMap,
+        showTrajectoryVectors: this.showTrajectoryVectors,
+        frames,
+        shareUrlCopiedFlashSec: this.shareCopiedFlashSec,
+        gifExporting: this.gifExporting
+      },
+
       isMuted: this.soundEngine.getMuted(),
       hitStopRemainingMs: this.hitStopRemainingMs,
       cameraShake: {
@@ -943,27 +1557,24 @@ export class GameBattleViewModel {
         offsetY: Math.cos(this.shakePhase * 1.7) * this.shakeIntensity * 7.5,
         intensity: this.shakeIntensity
       },
-      stageConfig: this.stageConfig,
       packetGrid: this.packetGrid,
       obstacles: obstaclesSnapshot,
       rulers: rulersSnapshot,
       cursorState: {
         worldPos: cursorWorldPos,
         screenPos: this.pointerScreen,
-        isPressed: this.turnPhase === 'PLAYER_CHARGING' || this.turnPhase === 'CPU_CHARGING',
+        isPressed: this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING',
         activeAnchorWorld,
         launchDirWorld:
-          this.turnPhase === 'PLAYER_CHARGING' || this.turnPhase === 'CPU_CHARGING'
-            ? this.chargeLaunchDirWorld
-            : null,
+          this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING' ? this.chargeLaunchDirWorld : null,
         chargeRatio: this.chargeBendRatio,
         edgeProximityRatio: this.chargeEdgeProximity,
         isCpuVirtualCap,
-        pencilSpec: equippedPencilSpec,
-        capSpec: equippedCapSpec
+        pencilSpec: equippedPencil,
+        capSpec: equippedCap
       },
       effects: this.effects as ReadonlyArray<VisualEffectItem>,
-      bannerProgress
+      bannerProgress: this.turnPhase === 'MATCH_RESULT' ? Math.min(1, this.phaseTimerSec / 0.35) : 0
     };
   }
 }

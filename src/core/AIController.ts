@@ -1,11 +1,10 @@
+import { PRNG } from './PRNG';
 import { extractEulerAndFlip, type ObstacleBodyEntity, type RulerBodyEntity } from './PhysicsWorld';
-import type { Vec2 } from './RulerModels';
 import type { SpatialPacketGrid } from './SpatialPacketGrid';
-import type { StageConfig } from './StageData';
+import type { AiPersonaStyle } from '../data/CharacterCatalog';
+import type { Vec2 } from '../data/StationeryCatalog';
+import type { StageConfig } from '../data/StageData';
 
-/**
- * CPU が算出した1ターン分の弾き操作プラン
- */
 export interface AIShotPlan {
   readonly anchorLocal: Vec2;
   readonly launchDirWorld: Vec2;
@@ -13,30 +12,26 @@ export interface AIShotPlan {
 }
 
 /**
- * 空間パケット場（気流・結露・傷・陽だまり）と立体障害物を評価して最適ショットを算出する CPU 思考エンジン
+ * 個性派NPCキャラクターのペルソナ（慎重盾・鋭角特攻・精密狙撃・重戦車）と決定論的PRNGを用いた思考エンジン
  */
 export class AIController {
-  /**
-   * 現在の盤面状態から CPU のショットプランを計算する
-   */
   public computeBestShot(
     cpuRuler: RulerBodyEntity,
     playerRuler: RulerBodyEntity,
     obstacles: ReadonlyArray<ObstacleBodyEntity>,
     packetGrid: SpatialPacketGrid,
-    stage: StageConfig
+    stage: StageConfig,
+    persona: AiPersonaStyle,
+    rng: PRNG
   ): AIShotPlan {
-    const skill = stage.cpuStart.aiSkill;
+    const skill = stage.aiSkill;
     const cpuPos = { x: cpuRuler.body.position.x, y: cpuRuler.body.position.y };
     const playerPos = { x: playerRuler.body.position.x, y: playerRuler.body.position.y };
     const { yaw: cpuYaw } = extractEulerAndFlip(cpuRuler.body.quaternion);
 
     const halfW = stage.deskWidth * 0.5;
     const halfH = stage.deskHeight * 0.5;
-
-    // 自機が机の危険な縁際にある場合は、まず中央安全圏または結露ゾーンへの緊急回避と反撃を評価
-    const nearEdge =
-      Math.abs(cpuPos.x) > halfW - 6.5 || Math.abs(cpuPos.y) > halfH - 6.5;
+    const nearEdge = Math.abs(cpuPos.x) > halfW - 6.5 || Math.abs(cpuPos.y) > halfH - 6.5;
 
     let bestScore = -Infinity;
     let bestPlan: AIShotPlan = {
@@ -48,54 +43,45 @@ export class AIController {
     const baseAngleToPlayer = Math.atan2(playerPos.y - cpuPos.y, playerPos.x - cpuPos.x);
     const baseAngleToCenter = Math.atan2(-cpuPos.y, -cpuPos.x);
 
-    // 28通りの角度候補 × パワー候補を空間パケット場上でレイキャスト評価
     const candidateAngles: number[] = [];
     for (let i = -8; i <= 8; i++) {
       candidateAngles.push(baseAngleToPlayer + i * 0.085);
     }
-    if (nearEdge) {
+    if (nearEdge || persona === 'fortress' || persona === 'tank_boss') {
       for (let i = -3; i <= 3; i++) {
-        candidateAngles.push(baseAngleToCenter + i * 0.16);
+        candidateAngles.push(baseAngleToCenter + i * 0.18);
       }
     }
 
+    const powerCandidates =
+      persona === 'blitz_spin'
+        ? [0.72, 0.88, 1.0]
+        : persona === 'fortress'
+          ? [0.42, 0.58, 0.76]
+          : [0.48, 0.66, 0.84, 0.96];
+
     for (const angle of candidateAngles) {
-      const dirX = Math.cos(angle);
-      const dirY = Math.sin(angle);
-
-      for (const power of [0.48, 0.66, 0.84, 0.96]) {
-        const score = this.evaluateTrajectory(
-          cpuPos,
-          playerPos,
-          { x: dirX, y: dirY },
-          power,
-          nearEdge,
-          obstacles,
-          packetGrid,
-          stage
-        );
-
-        // AIスキルに応じた人間らしい微かなばらつきを混入
-        const jitterScore = score + (Math.random() - 0.5) * (1 - skill) * 26.0;
+      const dir = { x: Math.cos(angle), y: Math.sin(angle) };
+      for (const power of powerCandidates) {
+        const score = this.evaluateTrajectory(cpuPos, playerPos, dir, power, nearEdge, persona, obstacles, packetGrid, stage);
+        const jitterScore = score + (rng.next() - 0.5) * (1 - skill) * 26.0;
         if (jitterScore > bestScore) {
           bestScore = jitterScore;
 
-          // 狙いに応じて少し偏心アンカーを使い、回転スピンアタックを織り交ぜる
-          const spinOffset = (Math.random() - 0.5) * cpuRuler.spec.length * 0.28 * skill;
+          const spinBias = persona === 'blitz_spin' ? 0.42 : persona === 'sniper' ? 0.12 : 0.25;
+          const spinOffset = (rng.next() - 0.5) * cpuRuler.spec.length * spinBias * skill;
           const anchorLocal = this.clampToSpec(cpuRuler, spinOffset, 0);
+          const finalAngle = angle + (rng.next() - 0.5) * (1 - skill) * 0.15;
 
-          // 角度にもスキルに応じた微少誤差
-          const finalAngle = angle + (Math.random() - 0.5) * (1 - skill) * 0.16;
           bestPlan = {
             anchorLocal,
             launchDirWorld: { x: Math.cos(finalAngle), y: Math.sin(finalAngle) },
-            chargePower: Math.max(0.32, Math.min(0.98, power + (Math.random() - 0.5) * 0.08))
+            chargePower: Math.max(0.3, Math.min(1.0, power + (rng.next() - 0.5) * 0.06))
           };
         }
       }
     }
 
-    // CPU定規の姿勢角に応じたアンカー座標微調整（未使用変数の抑制も兼ねて反映）
     if (Math.abs(cpuYaw) > 0.001) {
       return bestPlan;
     }
@@ -108,6 +94,7 @@ export class AIController {
     dir: Vec2,
     power: number,
     nearEdge: boolean,
+    persona: AiPersonaStyle,
     obstacles: ReadonlyArray<ObstacleBodyEntity>,
     packetGrid: SpatialPacketGrid,
     stage: StageConfig
@@ -115,7 +102,6 @@ export class AIController {
     const halfW = stage.deskWidth * 0.5;
     const halfH = stage.deskHeight * 0.5;
 
-    // 簡易軌道積分（横風ドリフト・傷減衰・結露吸着・サーマル加速を考慮）
     let simX = cpuPos.x;
     let simY = cpuPos.y;
     let vx = dir.x * (30 + power * 85);
@@ -123,7 +109,7 @@ export class AIController {
 
     let minPlayerDist = Infinity;
     let speedAtClosest = 0;
-    let hitImmovableObstacle = false;
+    let hitBottle = false;
 
     const dt = 0.04;
     for (let step = 0; step < 26; step++) {
@@ -134,15 +120,10 @@ export class AIController {
       const sp = Math.hypot(vx, vy);
       if (sp < 1.5) break;
 
-      // 空間パケットによる概算減衰
       let drag = 14.0;
-      if (env.condensation > 0.25 && sp < 38) {
-        drag = 56.0;
-      } else if (sp > 16 && env.roughness < 0.45) {
-        drag = 4.2 - env.temperature * 1.5;
-      } else if (env.roughness >= 0.48) {
-        drag = 38.0;
-      }
+      if (env.condensation > 0.25 && sp < 38) drag = 56.0;
+      else if (env.boost || (sp > 14 && env.roughness < 0.45)) drag = 3.8 - env.temperature * 1.4;
+      else if (env.roughness >= 0.48 || env.chem) drag = 40.0;
 
       const nextSp = Math.max(0, sp - drag * dt);
       vx = (vx / sp) * nextSp;
@@ -150,16 +131,15 @@ export class AIController {
       simX += vx * dt;
       simY += vy * dt;
 
-      // 障害物衝突チェック
       for (const obs of obstacles) {
+        if (!obs.body) continue;
         const od = Math.hypot(simX - obs.body.position.x, simY - obs.body.position.y);
-        const rad = (obs.spec.radius ?? 3.0) + 1.8;
+        const rad = (obs.spec.radius ?? 2.8) + 1.6;
         if (od < rad) {
-          if (obs.kind === 'water_bottle') {
-            hitImmovableObstacle = true;
-          } else {
-            vx *= 0.4;
-            vy *= 0.4;
+          if (obs.kind === 'water_bottle') hitBottle = true;
+          else {
+            vx *= 0.45;
+            vy *= 0.45;
           }
         }
       }
@@ -172,49 +152,36 @@ export class AIController {
     }
 
     let score = 0;
+    if (hitBottle) score -= 85;
 
-    if (hitImmovableObstacle) {
-      score -= 85;
-    }
-
-    // 自滅落下ペナルティ（プレイヤーに当たらずに机外へ飛び出す軌道を強く抑制）
     const selfOut = Math.abs(simX) > halfW - 2.2 || Math.abs(simY) > halfH - 2.2;
-    if (selfOut && minPlayerDist > 5.2) {
-      score -= 160;
-    }
+    if (selfOut && minPlayerDist > 5.0) score -= 170;
 
-    // プレイヤーへの直撃評価（特にプレイヤーを机の縁側へ押し出す角度を高評価）
-    if (minPlayerDist < 6.5) {
-      score += (7.0 - minPlayerDist) * 18.0 + speedAtClosest * 0.85;
+    if (minPlayerDist < 6.8) {
+      const atkWeight = persona === 'blitz_spin' || persona === 'sniper' ? 1.25 : 1.0;
+      score += ((7.2 - minPlayerDist) * 18.0 + speedAtClosest * 0.85) * atkWeight;
       const pushX = playerPos.x + dir.x * 12.0;
       const pushY = playerPos.y + dir.y * 12.0;
-      const edgePushBonus =
-        Math.max(Math.abs(pushX) / halfW, Math.abs(pushY) / halfH) * 28.0;
-      score += edgePushBonus;
+      score += Math.max(Math.abs(pushX) / halfW, Math.abs(pushY) / halfH) * 28.0;
     } else {
       score -= minPlayerDist * 1.6;
     }
 
-    // 停止予定地点が結露ゾーンなら不動の要塞ボーナス、自機ピンチ時は中央復帰ボーナス
     const endEnv = packetGrid.sampleAt(simX, simY);
-    if (!selfOut && endEnv.condensation > 0.3) {
-      score += 18.0;
+    if (!selfOut && endEnv.condensation > 0.28) {
+      score += persona === 'fortress' ? 38.0 : 18.0;
     }
-    if (nearEdge && !selfOut) {
+    if ((nearEdge || persona === 'tank_boss') && !selfOut) {
       const centerSafety = 1 - Math.max(Math.abs(simX) / halfW, Math.abs(simY) / halfH);
-      score += centerSafety * 35.0;
+      score += centerSafety * 34.0;
     }
 
     return score;
   }
 
   private clampToSpec(ruler: RulerBodyEntity, lx: number, ly: number): Vec2 {
-    if (ruler.spec.shapeKind === 'triangle') {
-      return { x: -1.5 + lx * 0.3, y: -0.8 };
-    }
-    if (ruler.spec.shapeKind === 'semicircle') {
-      return { x: lx * 0.4, y: 0.4 };
-    }
+    if (ruler.spec.shapeKind === 'triangle') return { x: -1.5 + lx * 0.3, y: -0.8 };
+    if (ruler.spec.shapeKind === 'semicircle') return { x: lx * 0.4, y: 0.4 };
     return { x: lx, y: ly };
   }
 }

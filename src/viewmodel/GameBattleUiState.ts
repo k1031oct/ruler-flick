@@ -1,28 +1,48 @@
-import type { CapSpec, PencilSpec } from '../core/EquipmentCatalog';
-import type { ObstacleKind, RulerSpec, Vec2, Vec3 } from '../core/RulerModels';
+import type { Owner } from '../core/PhysicsWorld';
+import type { ResearchFrameSnapshot } from '../core/ReplayEngine';
+import type { NpcCharacterDef } from '../data/CharacterCatalog';
+import type {
+  CapSpec,
+  FiveStageStats,
+  Loadout,
+  ObstacleKind,
+  ObstacleSpec,
+  PencilSpec,
+  RulerSkinDef,
+  RulerSpec,
+  StationeryCategory,
+  Vec2,
+  Vec3,
+  VisualRuler
+} from '../data/StationeryCatalog';
 import type { SpatialPacketGrid } from '../core/SpatialPacketGrid';
-import type { StageConfig } from '../core/StageData';
-import type { PlayerProfileState } from '../repository/PlayerProgressRepository';
+import type { StageConfig } from '../data/StageData';
+import type { DraftSetupSnapshot } from '../modes/SetupPhaseManager';
+import type { KeyboardAimState, VersusSubMode } from '../modes/VersusManager';
+import type { P2PConnectionStatus, P2PRole } from '../network/P2PConnector';
+import type { PlayerProfileState } from '../state/PlayerProfileStore';
+import type { GameRuleConfig, NamedRulePreset } from '../state/RulePresetStore';
+
+export type ScreenRoute = 'HOME' | 'SOLO_SELECT' | 'VERSUS_LOBBY' | 'BATTLE';
+
+export type ActiveModal = 'NONE' | 'TUTORIAL' | 'LIBRARY_SHOP' | 'RULE_EDITOR' | 'RESEARCH';
+
+export type TutorialTab = 'CONTROLS' | 'PHENOMENA';
 
 export type TurnPhase =
-  | 'PLAYER_AIM'
-  | 'PLAYER_CHARGING'
+  | 'SETUP_DRAFT'
+  | 'AIM'
+  | 'CHARGING'
   | 'SIMULATING'
   | 'CPU_THINKING'
   | 'CPU_CHARGING'
   | 'ROUND_FALLING'
-  | 'STAGE_CLEAR'
-  | 'STAGE_FAIL'
-  | 'ALL_CLEAR';
-
-export type ActiveModal = 'NONE' | 'TUTORIAL' | 'SHOP' | 'STAGE_SELECT';
-export type TutorialTab = 'CONTROLS' | 'PHENOMENA';
-export type ShopTab = 'RULERS' | 'PENCILS' | 'CAPS';
+  | 'MATCH_RESULT';
 
 export interface RulerRenderState {
   readonly id: string;
-  readonly owner: 'PLAYER' | 'CPU';
-  readonly spec: RulerSpec;
+  readonly owner: Owner;
+  readonly spec: VisualRuler;
   readonly position3D: Vec3;
   readonly rotation3D: {
     readonly yaw: number;
@@ -48,15 +68,9 @@ export interface RulerRenderState {
 export interface ObstacleRenderState {
   readonly id: string;
   readonly kind: ObstacleKind;
-  readonly name: string;
-  readonly badge: string;
-  readonly summary: string;
+  readonly spec: ObstacleSpec;
   readonly position3D: Vec3;
   readonly yaw: number;
-  readonly radius?: number;
-  readonly sizeX?: number;
-  readonly sizeY?: number;
-  readonly heightZ: number;
 }
 
 export type VisualEffectKind = 'air_trail' | 'snap_ring' | 'wet_splash' | 'hit_spark';
@@ -88,43 +102,95 @@ export interface PencilCursorRenderState {
 }
 
 /**
- * オブジェクト・空間環境ゾーンのフローティング特徴説明アイテム
+ * フローティング解説カード（スペック5段階バー＋特性アイコン）
  */
 export interface FloatingCalloutItem {
   readonly id: string;
   readonly title: string;
-  readonly badge: string;
-  readonly summary: string;
+  readonly iconKind: 'ruler' | 'shield' | 'roll' | 'wet' | 'boost' | 'ramp' | 'thermal' | 'scratch' | 'chem';
   readonly accentColor: string;
   readonly targetWorld: Vec2;
+  readonly stats5: FiveStageStats | null;
+}
+
+export interface ResearchModeState {
+  readonly isPlaying: boolean;
+  readonly speedRate: 0.25 | 0.5 | 1.0;
+  readonly frameCursor: number;
+  readonly totalFrames: number;
+  readonly showPressureHeatmap: boolean;
+  readonly showWindCondensationMap: boolean;
+  readonly showTrajectoryVectors: boolean;
+  readonly frames: ReadonlyArray<ResearchFrameSnapshot>;
+  readonly shareUrlCopiedFlashSec: number;
+  readonly gifExporting: boolean;
 }
 
 /**
- * View Layer (Renderer) に渡されるイミュータブルなルート UI 状態 (DATA_FLOW.md v2.0 準拠)
+ * Master V2.0 ルート UI 状態ツリー (DATA_FLOW.md 完全準拠)
  */
 export interface GameBattleUiState {
-  readonly stageIndex: number;
-  readonly totalStages: number;
+  readonly route: ScreenRoute;
+  readonly isReplayPlayback: boolean;
   readonly activeModal: ActiveModal;
   readonly tutorialTab: TutorialTab;
-  readonly shopTab: ShopTab;
+  readonly shopCategory: StationeryCategory;
+  readonly ruleEditTarget: 'SOLO' | 'VERSUS';
+  readonly statusToast: { readonly text: string; readonly ageSec: number } | null;
+
+  readonly stageIndex: number;
+  readonly totalStages: number;
+  readonly stageConfig: StageConfig;
+  readonly opponentNpc: NpcCharacterDef | null;
+
   readonly playerProfile: PlayerProfileState;
-  readonly equippedRulerSpec: RulerSpec;
-  readonly equippedPencilSpec: PencilSpec;
-  readonly equippedCapSpec: CapSpec;
+  readonly playerRank: number;
+  readonly activeLoadout: Loadout;
+  readonly equippedRuler: VisualRuler;
+  readonly equippedPencil: PencilSpec;
+  readonly equippedCap: CapSpec;
+
   readonly catalogRulers: ReadonlyArray<RulerSpec>;
+  readonly catalogSkins: ReadonlyArray<RulerSkinDef>;
   readonly catalogPencils: ReadonlyArray<PencilSpec>;
   readonly catalogCaps: ReadonlyArray<CapSpec>;
+  readonly draftCatalog: ReadonlyArray<ObstacleSpec>;
   readonly allStages: ReadonlyArray<StageConfig>;
+
+  readonly soloRules: GameRuleConfig;
+  readonly versusRules: GameRuleConfig;
+  readonly rulePresets: ReadonlyArray<NamedRulePreset>;
+  readonly currentRuleCode: string;
+
+  readonly draftState: DraftSetupSnapshot;
+
+  readonly isVersusMode: boolean;
+  readonly versusSubMode: VersusSubMode;
+  readonly boardRotationRad: number;
+  readonly p1RoundWins: number;
+  readonly p2RoundWins: number;
+  readonly roundsToWin: number;
+  readonly remainingTurnSec: number;
+  readonly keyboardAim: KeyboardAimState;
+
+  readonly p2pStatus: P2PConnectionStatus;
+  readonly p2pRole: P2PRole;
+  readonly p2pRoomPin: string;
+  readonly p2pSignalToken: string;
+
+  readonly turnPhase: TurnPhase;
+  readonly activeActor: Owner;
+  readonly matchWinner: Owner | null;
   readonly lastPointDelta: {
     readonly delta: number;
     readonly reason: 'WIN' | 'LOSE' | null;
     readonly ageSec: number;
   };
+
   readonly showAllCallouts: boolean;
   readonly activeCallouts: ReadonlyArray<FloatingCalloutItem>;
-  readonly turnPhase: TurnPhase;
-  readonly activeActor: 'PLAYER' | 'CPU';
+  readonly research: ResearchModeState;
+
   readonly isMuted: boolean;
   readonly hitStopRemainingMs: number;
   readonly cameraShake: {
@@ -132,7 +198,6 @@ export interface GameBattleUiState {
     readonly offsetY: number;
     readonly intensity: number;
   };
-  readonly stageConfig: StageConfig;
   readonly packetGrid: SpatialPacketGrid;
   readonly obstacles: ReadonlyArray<ObstacleRenderState>;
   readonly rulers: ReadonlyArray<RulerRenderState>;

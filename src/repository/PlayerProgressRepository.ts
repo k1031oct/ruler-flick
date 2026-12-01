@@ -1,218 +1,142 @@
-import type { CapSpecId, PencilSpecId } from '../core/EquipmentCatalog';
-import type { RulerSpecId } from '../core/RulerModels';
+import {
+  sanitizeLoadout,
+  type CapSpecId,
+  type Loadout,
+  type PencilSpecId,
+  type RulerSkinId,
+  type RulerSpecId,
+  type StationeryCategory
+} from '../data/StationeryCatalog';
+import { PlayerProfileStore, type PlayerProfileState } from '../state/PlayerProfileStore';
 
 /**
- * プレイヤーの所持ポイント・解放ステージ・所持装備・現在装備のイミュータブル状態
- */
-export interface PlayerProfileState {
-  readonly points: number;
-  readonly unlockedStage: number;
-  readonly clearedStages: ReadonlyArray<number>;
-  readonly ownedRulers: ReadonlyArray<RulerSpecId>;
-  readonly ownedPencils: ReadonlyArray<PencilSpecId>;
-  readonly ownedCaps: ReadonlyArray<CapSpecId>;
-  readonly equippedRulerId: RulerSpecId;
-  readonly equippedPencilId: PencilSpecId;
-  readonly equippedCapId: CapSpecId;
-  readonly tutorialSeen: boolean;
-}
-
-const STORAGE_KEY = 'ruler_flick_save_v2';
-
-/**
- * プレイヤー進行データ・ポイント経済・装備状態を永続化管理する Repository
+ * プレイヤー所持PT・文房具＆表面デザインスキン購入/着せ替え・ステージ進行を管理する Repository
  */
 export class PlayerProgressRepository {
-  private state: PlayerProfileState;
+  private readonly store: PlayerProfileStore;
 
-  public constructor(private readonly maxStages = 15) {
-    this.state = this.loadFromStorage();
+  public constructor(private readonly maxStages = 25) {
+    this.store = new PlayerProfileStore(maxStages);
   }
 
   public getProfile(): PlayerProfileState {
-    return this.state;
+    return this.store.getState();
   }
 
-  /**
-   * チュートリアル既読フラグを更新する
-   */
+  public getActiveLoadout(): Loadout {
+    const s = this.store.getState();
+    return sanitizeLoadout({
+      rulerId: s.equippedRulerId,
+      skinId: s.equippedSkinId,
+      pencilId: s.equippedPencilId,
+      capId: s.equippedCapId
+    });
+  }
+
   public markTutorialSeen(): PlayerProfileState {
-    if (this.state.tutorialSeen) return this.state;
-    this.state = { ...this.state, tutorialSeen: true };
-    this.saveToStorage();
-    return this.state;
+    return this.store.update((prev) => ({ ...prev, tutorialSeen: true }));
   }
 
-  /**
-   * 勝利時のポイント加算および次ステージ解放を記録する
-   */
-  public recordWin(stageNumber: number, earnedPoints: number): {
-    profile: PlayerProfileState;
-    actualDelta: number;
-  } {
-    const gain = Math.max(0, Math.round(earnedPoints));
-    const nextUnlocked = Math.min(this.maxStages, Math.max(this.state.unlockedStage, stageNumber + 1));
-    const clearedSet = new Set(this.state.clearedStages);
-    clearedSet.add(stageNumber);
-
-    this.state = {
-      ...this.state,
-      points: this.state.points + gain,
-      unlockedStage: nextUnlocked,
-      clearedStages: [...clearedSet].sort((a, b) => a - b)
-    };
-    this.saveToStorage();
-    return { profile: this.state, actualDelta: gain };
-  }
-
-  /**
-   * 敗北時のポイント喪失（下限 0 PT 保証）を記録する
-   */
-  public recordLoss(penaltyPoints: number): {
-    profile: PlayerProfileState;
-    actualDelta: number;
-  } {
-    const loss = Math.max(0, Math.round(penaltyPoints));
-    const nextPoints = Math.max(0, this.state.points - loss);
-    const actualDelta = nextPoints - this.state.points; // 0 以下の負数
-
-    this.state = {
-      ...this.state,
-      points: nextPoints
-    };
-    this.saveToStorage();
-    return { profile: this.state, actualDelta };
-  }
-
-  /**
-   * 定規の購入または装備切り替えを行う
-   */
-  public buyOrEquipRuler(id: RulerSpecId, pricePt: number): {
-    success: boolean;
-    purchased: boolean;
-    profile: PlayerProfileState;
-  } {
-    if (this.state.ownedRulers.includes(id)) {
-      this.state = { ...this.state, equippedRulerId: id };
-      this.saveToStorage();
-      return { success: true, purchased: false, profile: this.state };
-    }
-    if (this.state.points < pricePt) {
-      return { success: false, purchased: false, profile: this.state };
-    }
-    this.state = {
-      ...this.state,
-      points: this.state.points - pricePt,
-      ownedRulers: [...this.state.ownedRulers, id],
-      equippedRulerId: id
-    };
-    this.saveToStorage();
-    return { success: true, purchased: true, profile: this.state };
-  }
-
-  /**
-   * 鉛筆の購入または装備切り替えを行う
-   */
-  public buyOrEquipPencil(id: PencilSpecId, pricePt: number): {
-    success: boolean;
-    purchased: boolean;
-    profile: PlayerProfileState;
-  } {
-    if (this.state.ownedPencils.includes(id)) {
-      this.state = { ...this.state, equippedPencilId: id };
-      this.saveToStorage();
-      return { success: true, purchased: false, profile: this.state };
-    }
-    if (this.state.points < pricePt) {
-      return { success: false, purchased: false, profile: this.state };
-    }
-    this.state = {
-      ...this.state,
-      points: this.state.points - pricePt,
-      ownedPencils: [...this.state.ownedPencils, id],
-      equippedPencilId: id
-    };
-    this.saveToStorage();
-    return { success: true, purchased: true, profile: this.state };
-  }
-
-  /**
-   * 鉛筆キャップの購入または装備切り替えを行う
-   */
-  public buyOrEquipCap(id: CapSpecId, pricePt: number): {
-    success: boolean;
-    purchased: boolean;
-    profile: PlayerProfileState;
-  } {
-    if (this.state.ownedCaps.includes(id)) {
-      this.state = { ...this.state, equippedCapId: id };
-      this.saveToStorage();
-      return { success: true, purchased: false, profile: this.state };
-    }
-    if (this.state.points < pricePt) {
-      return { success: false, purchased: false, profile: this.state };
-    }
-    this.state = {
-      ...this.state,
-      points: this.state.points - pricePt,
-      ownedCaps: [...this.state.ownedCaps, id],
-      equippedCapId: id
-    };
-    this.saveToStorage();
-    return { success: true, purchased: true, profile: this.state };
-  }
-
-  private createDefaultState(): PlayerProfileState {
-    return {
-      points: 0,
-      unlockedStage: 1,
-      clearedStages: [],
-      ownedRulers: ['plastic_15cm'],
-      ownedPencils: ['pencil_hb_yellow'],
-      ownedCaps: ['cap_clear_std'],
-      equippedRulerId: 'plastic_15cm',
-      equippedPencilId: 'pencil_hb_yellow',
-      equippedCapId: 'cap_clear_std',
-      tutorialSeen: false
-    };
-  }
-
-  private loadFromStorage(): PlayerProfileState {
-    const fallback = this.createDefaultState();
-    try {
-      const storage = (globalThis as { localStorage?: Storage }).localStorage;
-      if (!storage) return fallback;
-      const raw = storage.getItem(STORAGE_KEY);
-      if (!raw) return fallback;
-      const parsed = JSON.parse(raw) as Partial<PlayerProfileState>;
+  public recordWin(stageNumber: number, earnedPt: number): { profile: PlayerProfileState; actualDelta: number } {
+    const gain = Math.max(0, Math.round(earnedPt));
+    const profile = this.store.update((prev) => {
+      const cleared = new Set(prev.clearedStages);
+      if (stageNumber >= 1) cleared.add(stageNumber);
+      const nextUnlocked =
+        stageNumber >= 1 ? Math.min(this.maxStages, Math.max(prev.unlockedStage, stageNumber + 1)) : prev.unlockedStage;
       return {
-        points: typeof parsed.points === 'number' && parsed.points >= 0 ? Math.floor(parsed.points) : 0,
-        unlockedStage:
-          typeof parsed.unlockedStage === 'number'
-            ? Math.max(1, Math.min(this.maxStages, Math.floor(parsed.unlockedStage)))
-            : 1,
-        clearedStages: Array.isArray(parsed.clearedStages) ? parsed.clearedStages : [],
-        ownedRulers: Array.isArray(parsed.ownedRulers) && parsed.ownedRulers.length > 0 ? parsed.ownedRulers : fallback.ownedRulers,
-        ownedPencils: Array.isArray(parsed.ownedPencils) && parsed.ownedPencils.length > 0 ? parsed.ownedPencils : fallback.ownedPencils,
-        ownedCaps: Array.isArray(parsed.ownedCaps) && parsed.ownedCaps.length > 0 ? parsed.ownedCaps : fallback.ownedCaps,
-        equippedRulerId: parsed.equippedRulerId ?? fallback.equippedRulerId,
-        equippedPencilId: parsed.equippedPencilId ?? fallback.equippedPencilId,
-        equippedCapId: parsed.equippedCapId ?? fallback.equippedCapId,
-        tutorialSeen: Boolean(parsed.tutorialSeen)
+        ...prev,
+        points: prev.points + gain,
+        unlockedStage: nextUnlocked,
+        clearedStages: [...cleared].sort((a, b) => a - b)
       };
-    } catch {
-      return fallback;
-    }
+    });
+    return { profile, actualDelta: gain };
   }
 
-  private saveToStorage(): void {
-    try {
-      const storage = (globalThis as { localStorage?: Storage }).localStorage;
-      if (storage) {
-        storage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+  public recordLoss(penaltyPt: number): { profile: PlayerProfileState; actualDelta: number } {
+    const prevPts = this.store.getState().points;
+    const nextPts = Math.max(0, prevPts - Math.max(0, Math.round(penaltyPt)));
+    const actualDelta = nextPts - prevPts;
+    const profile = this.store.update((prev) => ({ ...prev, points: nextPts }));
+    return { profile, actualDelta };
+  }
+
+  public buyOrEquipItem(
+    category: StationeryCategory,
+    itemId: string,
+    pricePt: number
+  ): { success: boolean; purchased: boolean; profile: PlayerProfileState } {
+    const cur = this.store.getState();
+
+    if (category === 'RULERS') {
+      const id = itemId as RulerSpecId;
+      if (cur.ownedRulers.includes(id)) {
+        return { success: true, purchased: false, profile: this.store.update((p) => ({ ...p, equippedRulerId: id })) };
       }
-    } catch {
-      // ストレージ制限時もインメモリ状態を維持して安全に続行
+      if (cur.points < pricePt) return { success: false, purchased: false, profile: cur };
+      return {
+        success: true,
+        purchased: true,
+        profile: this.store.update((p) => ({
+          ...p,
+          points: p.points - pricePt,
+          ownedRulers: [...p.ownedRulers, id],
+          equippedRulerId: id
+        }))
+      };
     }
+
+    if (category === 'SKINS') {
+      const id = itemId as RulerSkinId;
+      if (cur.ownedSkins.includes(id)) {
+        return { success: true, purchased: false, profile: this.store.update((p) => ({ ...p, equippedSkinId: id })) };
+      }
+      if (cur.points < pricePt) return { success: false, purchased: false, profile: cur };
+      return {
+        success: true,
+        purchased: true,
+        profile: this.store.update((p) => ({
+          ...p,
+          points: p.points - pricePt,
+          ownedSkins: [...p.ownedSkins, id],
+          equippedSkinId: id
+        }))
+      };
+    }
+
+    if (category === 'PENCILS') {
+      const id = itemId as PencilSpecId;
+      if (cur.ownedPencils.includes(id)) {
+        return { success: true, purchased: false, profile: this.store.update((p) => ({ ...p, equippedPencilId: id })) };
+      }
+      if (cur.points < pricePt) return { success: false, purchased: false, profile: cur };
+      return {
+        success: true,
+        purchased: true,
+        profile: this.store.update((p) => ({
+          ...p,
+          points: p.points - pricePt,
+          ownedPencils: [...p.ownedPencils, id],
+          equippedPencilId: id
+        }))
+      };
+    }
+
+    const id = itemId as CapSpecId;
+    if (cur.ownedCaps.includes(id)) {
+      return { success: true, purchased: false, profile: this.store.update((p) => ({ ...p, equippedCapId: id })) };
+    }
+    if (cur.points < pricePt) return { success: false, purchased: false, profile: cur };
+    return {
+      success: true,
+      purchased: true,
+      profile: this.store.update((p) => ({
+        ...p,
+        points: p.points - pricePt,
+        ownedCaps: [...p.ownedCaps, id],
+        equippedCapId: id
+      }))
+    };
   }
 }

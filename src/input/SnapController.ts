@@ -1,37 +1,59 @@
-import type { RulerSpec, Vec2 } from '../core/RulerModels';
+import type { ObstacleKind, RulerSpec, StationeryCategory, Vec2 } from '../data/StationeryCatalog';
 import { isPointInConvexPolygon } from '../core/SpatialPacketGrid';
+import type { VersusSubMode } from '../modes/VersusManager';
+import type { ActiveModal, ScreenRoute, TutorialTab } from '../viewmodel/GameBattleUiState';
 
 /**
- * UIボタン・モーダル内のインタラクティブ要素アクション種別
+ * 全画面・モーダル共通の宣言的 UI アクション型
  */
 export type UiActionPayload =
-  | { readonly type: 'TOGGLE_MUTE' }
-  | { readonly type: 'OPEN_MODAL'; readonly modal: 'TUTORIAL' | 'SHOP' | 'STAGE_SELECT' }
+  | { readonly type: 'NAVIGATE'; readonly route: ScreenRoute }
+  | { readonly type: 'OPEN_MODAL'; readonly modal: ActiveModal }
   | { readonly type: 'CLOSE_MODAL' }
+  | { readonly type: 'TOGGLE_MUTE' }
   | { readonly type: 'TOGGLE_CALLOUTS' }
-  | { readonly type: 'SET_TUTORIAL_TAB'; readonly tab: 'CONTROLS' | 'PHENOMENA' }
-  | { readonly type: 'SET_SHOP_TAB'; readonly tab: 'RULERS' | 'PENCILS' | 'CAPS' }
-  | { readonly type: 'BUY_OR_EQUIP'; readonly category: 'RULERS' | 'PENCILS' | 'CAPS'; readonly itemId: string }
-  | { readonly type: 'SELECT_STAGE'; readonly stageNumber: number };
+  | { readonly type: 'SET_TUTORIAL_TAB'; readonly tab: TutorialTab }
+  | { readonly type: 'SET_SHOP_CATEGORY'; readonly category: StationeryCategory }
+  | { readonly type: 'BUY_OR_EQUIP'; readonly category: StationeryCategory; readonly itemId: string }
+  | { readonly type: 'SELECT_SOLO_STAGE'; readonly stageNumber: number }
+  | { readonly type: 'START_VERSUS'; readonly subMode: VersusSubMode }
+  | { readonly type: 'P2P_CREATE_ROOM' }
+  | { readonly type: 'P2P_JOIN_PIN_PROMPT' }
+  | { readonly type: 'P2P_COPY_OFFER' }
+  | { readonly type: 'P2P_PASTE_TOKEN_PROMPT' }
+  | { readonly type: 'DRAFT_SELECT_KIND'; readonly kind: ObstacleKind }
+  | { readonly type: 'DRAFT_ROTATE'; readonly deltaRad: number }
+  | { readonly type: 'DRAFT_READY' }
+  | { readonly type: 'SET_RULE_TARGET'; readonly target: 'SOLO' | 'VERSUS' }
+  | { readonly type: 'TOGGLE_RULE_BOOL'; readonly key: 'draftEnabled' | 'windEnabled' | 'condensationEnabled' | 'thermalEnabled' | 'snapDownEnabled' }
+  | { readonly type: 'CYCLE_RULE_ROUNDS' }
+  | { readonly type: 'CYCLE_RULE_TIMER' }
+  | { readonly type: 'TOGGLE_RULE_FALL' }
+  | { readonly type: 'CYCLE_RULE_MULT' }
+  | { readonly type: 'APPLY_RULE_PRESET'; readonly presetId: string }
+  | { readonly type: 'SAVE_RULE_PRESET' }
+  | { readonly type: 'COPY_RULE_CODE' }
+  | { readonly type: 'IMPORT_RULE_CODE_PROMPT' }
+  | { readonly type: 'RESEARCH_TOGGLE_PLAY' }
+  | { readonly type: 'RESEARCH_STEP_FRAME'; readonly delta: number }
+  | { readonly type: 'RESEARCH_CYCLE_SPEED' }
+  | { readonly type: 'RESEARCH_SEEK_RATIO'; readonly ratio: number }
+  | { readonly type: 'RESEARCH_TOGGLE_LAYER'; readonly layer: 'PRESSURE' | 'WIND_WET' | 'TRAJECTORY' }
+  | { readonly type: 'SHARE_REPLAY_URL' }
+  | { readonly type: 'EXPORT_BEST_GIF' }
+  | { readonly type: 'REMATCH_OR_NEXT'; readonly nextStage: boolean };
 
-/**
- * スクリーン座標とワールド机面座標の相互変換 ＆ UIヒットテストインターフェース
- */
 export interface ViewportCoordinateMapper {
   screenToWorld(clientX: number, clientY: number): Vec2;
-  /** クリック位置にあるUIアクションを返す（モーダル表示中の背景クリック吸収時は 'BLOCKED'） */
   hitTestUi(clientX: number, clientY: number): UiActionPayload | 'BLOCKED' | null;
 }
 
-/**
- * SnapController から ViewModel へ送出される入力コールバック群
- */
 export interface SnapInputCallbacks {
   onFirstInteraction(): void;
   onPointerMove(worldPos: Vec2, screenPos: Vec2): void;
   onUiAction(action: UiActionPayload): void;
-  /** プレイヤーターン中に操作可能かどうかと、現在のプレイヤー定規姿勢＆キャップ補正を取得する */
-  queryPlayerRulerTarget(): {
+  onDraftBoardTap(worldPos: Vec2): boolean;
+  queryInteractiveRuler(): {
     canInteract: boolean;
     spec: RulerSpec;
     position: Vec2;
@@ -55,13 +77,12 @@ export interface SnapInputCallbacks {
 }
 
 /**
- * 「えんぴつキャップ押し付け ＆ 縁越えスナップ（Edge-Snap）」＋ UIクリック振り分け入力制御クラス
+ * えんぴつキャップ押し付け・しなり・縁越えスナップ ＆ ドラフト配置・UI入力制御
  */
 export class SnapController {
   private activePointerId: number | null = null;
   private isCharging = false;
   private anchorLocal: Vec2 = { x: 0, y: 0 };
-  private anchorWorldStart: Vec2 = { x: 0, y: 0 };
   private lastLaunchDirWorld: Vec2 = { x: 0, y: 1 };
   private lastChargePower = 0;
   private hasInteractedOnce = false;
@@ -71,10 +92,6 @@ export class SnapController {
     private readonly mapper: ViewportCoordinateMapper,
     private readonly callbacks: SnapInputCallbacks
   ) {
-    this.bindEvents();
-  }
-
-  private bindEvents(): void {
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
@@ -92,40 +109,40 @@ export class SnapController {
     const worldPos = this.mapper.screenToWorld(e.clientX, e.clientY);
     this.callbacks.onPointerMove(worldPos, screenPos);
 
-    // 1. HUD ボタン・モーダルUIのヒットテスト優先処理
     const uiHit = this.mapper.hitTestUi(e.clientX, e.clientY);
-    if (uiHit === 'BLOCKED') {
-      return;
-    }
+    if (uiHit === 'BLOCKED') return;
     if (uiHit !== null) {
       this.callbacks.onUiAction(uiHit);
       return;
     }
 
+    // ドラフト配置フェーズ中は盤面タップで自陣へ1個配置
+    if (this.callbacks.onDraftBoardTap(worldPos)) {
+      return;
+    }
+
     if (this.activePointerId !== null) return;
 
-    const target = this.callbacks.queryPlayerRulerTarget();
+    const target = this.callbacks.queryInteractiveRuler();
     if (!target || !target.canInteract) return;
 
     const localPt = this.worldToLocal(worldPos, target.position, target.yaw);
-    if (!this.isInsideRulerWithMargin(localPt, target.spec.localPolygon, 0.40)) {
-      return;
-    }
+    if (!this.isInsideRulerWithMargin(localPt, target.spec.localPolygon, 0.45)) return;
 
     const clampedLocal = this.clampInsidePolygon(localPt, target.spec.localPolygon);
     this.activePointerId = e.pointerId;
     this.isCharging = true;
     this.anchorLocal = clampedLocal;
-    this.anchorWorldStart = this.localToWorld(clampedLocal, target.position, target.yaw);
     this.lastChargePower = 0;
 
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch {
-      // 合成イベント等で pointerCapture が無効な環境でも安全に続行
+      // ignore synthetic events
     }
 
-    this.callbacks.onAnchorDown(this.anchorLocal, this.anchorWorldStart);
+    const anchorWorld = this.localToWorld(clampedLocal, target.position, target.yaw);
+    this.callbacks.onAnchorDown(this.anchorLocal, anchorWorld);
   };
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
@@ -135,7 +152,7 @@ export class SnapController {
 
     if (!this.isCharging || e.pointerId !== this.activePointerId) return;
 
-    const target = this.callbacks.queryPlayerRulerTarget();
+    const target = this.callbacks.queryInteractiveRuler();
     if (!target || !target.canInteract) {
       this.resetChargeState();
       this.callbacks.onCancelCharge();
@@ -164,17 +181,12 @@ export class SnapController {
     const insideStrict = isPointInConvexPolygon(cursorLocal.x, cursorLocal.y, target.spec.localPolygon);
     const edgeDistRatio = this.estimateEdgeProximityRatio(cursorLocal, target.spec.localPolygon);
 
-    // 縁越えスナップ発射（Edge-Snap Trigger）
     if (!insideStrict && dragDist >= 0.45) {
       const firePower = Math.max(0.18, Math.min(maxCapCharge, (dragDist / (maxPullDist * 0.82)) * maxCapCharge));
       const anchor = this.anchorLocal;
       const dir = this.lastLaunchDirWorld;
       this.resetChargeState();
-      this.callbacks.onEdgeSnapFire({
-        anchorLocal: anchor,
-        launchDirWorld: dir,
-        chargePower: firePower
-      });
+      this.callbacks.onEdgeSnapFire({ anchorLocal: anchor, launchDirWorld: dir, chargePower: firePower });
       return;
     }
 
@@ -189,18 +201,13 @@ export class SnapController {
 
   private readonly handlePointerUp = (e: PointerEvent): void => {
     if (!this.isCharging || e.pointerId !== this.activePointerId) return;
-
     const power = this.lastChargePower;
     const anchor = this.anchorLocal;
     const dir = this.lastLaunchDirWorld;
     this.resetChargeState();
 
     if (power >= 0.14) {
-      this.callbacks.onEdgeSnapFire({
-        anchorLocal: anchor,
-        launchDirWorld: dir,
-        chargePower: power
-      });
+      this.callbacks.onEdgeSnapFire({ anchorLocal: anchor, launchDirWorld: dir, chargePower: power });
     } else {
       this.callbacks.onCancelCharge();
     }
@@ -223,19 +230,13 @@ export class SnapController {
     const dy = world.y - origin.y;
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
-    return {
-      x: dx * c + dy * s,
-      y: -dx * s + dy * c
-    };
+    return { x: dx * c + dy * s, y: -dx * s + dy * c };
   }
 
   private localToWorld(local: Vec2, origin: Vec2, yaw: number): Vec2 {
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
-    return {
-      x: origin.x + local.x * c - local.y * s,
-      y: origin.y + local.x * s + local.y * c
-    };
+    return { x: origin.x + local.x * c - local.y * s, y: origin.y + local.x * s + local.y * c };
   }
 
   private isInsideRulerWithMargin(pt: Vec2, poly: ReadonlyArray<Vec2>, margin: number): boolean {
@@ -246,19 +247,13 @@ export class SnapController {
       const ex = b.x - a.x;
       const ey = b.y - a.y;
       const len = Math.hypot(ex, ey) || 1;
-      const signedDist = (ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len;
-      if (signedDist < -margin) {
-        return false;
-      }
+      if ((ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len < -margin) return false;
     }
     return true;
   }
 
   private clampInsidePolygon(pt: Vec2, poly: ReadonlyArray<Vec2>): Vec2 {
-    if (isPointInConvexPolygon(pt.x, pt.y, poly)) {
-      return pt;
-    }
-    return { x: pt.x * 0.75, y: pt.y * 0.75 };
+    return isPointInConvexPolygon(pt.x, pt.y, poly) ? pt : { x: pt.x * 0.75, y: pt.y * 0.75 };
   }
 
   private estimateEdgeProximityRatio(pt: Vec2, poly: ReadonlyArray<Vec2>): number {
@@ -270,10 +265,8 @@ export class SnapController {
       const ex = b.x - a.x;
       const ey = b.y - a.y;
       const len = Math.hypot(ex, ey) || 1;
-      const signedDist = (ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len;
-      if (signedDist < minSignedDist) {
-        minSignedDist = signedDist;
-      }
+      const d = (ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len;
+      if (d < minSignedDist) minSignedDist = d;
     }
     return Math.max(0, Math.min(1, 1 - minSignedDist / 1.8));
   }
