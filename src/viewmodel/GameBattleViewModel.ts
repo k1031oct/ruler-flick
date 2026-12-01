@@ -1,16 +1,23 @@
 import { AIController, type AIShotPlan } from '../core/AIController';
+import type { CapSpecId, PencilSpecId } from '../core/EquipmentCatalog';
 import { extractEulerAndFlip, PhysicsWorld } from '../core/PhysicsWorld';
-import type { RulerSpec, Vec2 } from '../core/RulerModels';
+import type { RulerSpec, RulerSpecId, Vec2 } from '../core/RulerModels';
 import { SoundEngine } from '../core/SoundEngine';
-import { SpatialPacketGrid } from '../core/SpatialPacketGrid';
+import { isPointInConvexPolygon, SpatialPacketGrid } from '../core/SpatialPacketGrid';
 import type { StageConfig } from '../core/StageData';
+import type { UiActionPayload } from '../input/SnapController';
+import type { PlayerProgressRepository } from '../repository/PlayerProgressRepository';
 import type { RulerSpecRepository } from '../repository/RulerSpecRepository';
 import type { StageEnvironmentRepository } from '../repository/StageEnvironmentRepository';
 import type {
+  ActiveModal,
+  FloatingCalloutItem,
   GameBattleUiState,
   ObstacleRenderState,
   RulerRenderState,
+  ShopTab,
   TurnPhase,
+  TutorialTab,
   VisualEffectItem,
   VisualEffectKind
 } from './GameBattleUiState';
@@ -29,7 +36,7 @@ interface MutableEffect {
 }
 
 /**
- * ゲーム全体のターン進行・空間物理統合・エフェクト管理・UI状態発行を担う ViewModel (MVVM)
+ * ゲーム全体のバトル・ポイント経済・装備ショップ・図解ガイド・フローティング説明を統括する ViewModel (MVVM v2.0)
  */
 export class GameBattleViewModel {
   private currentStageNumber = 1;
@@ -37,6 +44,17 @@ export class GameBattleViewModel {
   private packetGrid!: SpatialPacketGrid;
   private physicsWorld!: PhysicsWorld;
   private readonly aiController = new AIController();
+
+  private activeModal: ActiveModal = 'NONE';
+  private tutorialTab: TutorialTab = 'CONTROLS';
+  private shopTab: ShopTab = 'RULERS';
+  private showAllCallouts = false;
+
+  private lastPointDelta: { delta: number; reason: 'WIN' | 'LOSE' | null; ageSec: number } = {
+    delta: 0,
+    reason: null,
+    ageSec: 99
+  };
 
   private turnPhase: TurnPhase = 'PLAYER_AIM';
   private activeActor: 'PLAYER' | 'CPU' = 'PLAYER';
@@ -51,7 +69,6 @@ export class GameBattleViewModel {
   private phaseTimerSec = 0;
   private cpuShotPlan: AIShotPlan | null = null;
 
-  // 入力・カーソル状態
   private pointerWorld: Vec2 = { x: 0, y: -18 };
   private pointerScreen: Vec2 = { x: 400, y: 400 };
   private chargeAnchorLocal: Vec2 = { x: 0, y: 0 };
@@ -60,11 +77,7 @@ export class GameBattleViewModel {
   private chargeEdgeProximity = 0;
   private prevCreakRatio = 0;
 
-  // 落下アニメーション進行度 (rulerId -> 0..1)
   private fallProgressMap = new Map<string, number>();
-  private fallenLoserOwner: 'PLAYER' | 'CPU' | null = null;
-
-  // 視覚エフェクトプール
   private effects: MutableEffect[] = [];
   private nextEffectId = 1;
   private trailSpawnAccum = 0;
@@ -72,13 +85,19 @@ export class GameBattleViewModel {
   public constructor(
     private readonly stageRepo: StageEnvironmentRepository,
     private readonly rulerRepo: RulerSpecRepository,
+    private readonly progressRepo: PlayerProgressRepository,
     private readonly soundEngine: SoundEngine
   ) {
-    this.loadStage(1);
+    const profile = this.progressRepo.getProfile();
+    if (!profile.tutorialSeen) {
+      this.activeModal = 'TUTORIAL';
+      this.tutorialTab = 'CONTROLS';
+    }
+    this.loadStage(profile.unlockedStage);
   }
 
   /**
-   * 指定ステージを初期化・ロードする
+   * 指定ステージを初期化し、現在装備中のプレイヤー定規で盤面を構築する
    */
   public loadStage(stageNumber: number): void {
     this.currentStageNumber = Math.max(1, Math.min(this.stageRepo.getTotalStages(), stageNumber));
@@ -86,8 +105,8 @@ export class GameBattleViewModel {
     this.packetGrid = new SpatialPacketGrid(this.stageConfig);
     this.physicsWorld = new PhysicsWorld(this.stageConfig, this.packetGrid);
 
-    // プレイヤー定規生成（クリアブルー）
-    const playerSpec = this.rulerRepo.getResolvedRulerSpec(this.stageConfig.playerStart.specId, 'PLAYER');
+    const profile = this.progressRepo.getProfile();
+    const playerSpec = this.rulerRepo.getResolvedRulerSpec(profile.equippedRulerId, 'PLAYER');
     this.physicsWorld.addRuler(
       'ruler_player',
       'PLAYER',
@@ -96,7 +115,6 @@ export class GameBattleViewModel {
       this.stageConfig.playerStart.yawRad
     );
 
-    // CPU定規生成（ステージ別スペック）
     const cpuSpec = this.rulerRepo.getResolvedRulerSpec(this.stageConfig.cpuStart.specId, 'CPU');
     this.physicsWorld.addRuler(
       'ruler_cpu',
@@ -106,7 +124,6 @@ export class GameBattleViewModel {
       this.stageConfig.cpuStart.yawRad
     );
 
-    // 立体障害物（水筒・消しゴム）生成
     for (const obs of this.stageConfig.obstacles) {
       const obsSpec = this.rulerRepo.getObstacleSpec(obs.kind);
       this.physicsWorld.addObstacle(obs.id, obs.kind, obsSpec, obs.position, obs.yawRad);
@@ -124,12 +141,11 @@ export class GameBattleViewModel {
     this.chargeBendRatio = 0;
     this.chargeEdgeProximity = 0;
     this.fallProgressMap.clear();
-    this.fallenLoserOwner = null;
     this.effects = [];
     this.soundEngine.updateSlide(0, 0);
   }
 
-  // --- Input Event Handlers (SnapController -> ViewModel) ---
+  // --- UI / Input Handlers ---
 
   public onFirstInteraction(): void {
     this.soundEngine.unlockAndResume();
@@ -140,8 +156,111 @@ export class GameBattleViewModel {
     this.pointerScreen = screenPos;
   }
 
-  public onMuteToggle(): void {
-    this.soundEngine.toggleMute();
+  public toggleCallouts(): void {
+    this.showAllCallouts = !this.showAllCallouts;
+    this.soundEngine.playUiClick();
+  }
+
+  public openOrCloseModal(modal: ActiveModal): void {
+    if (this.activeModal === modal) {
+      this.closeModal();
+    } else {
+      this.activeModal = modal;
+      this.soundEngine.playUiClick();
+    }
+  }
+
+  public closeModal(): void {
+    if (this.activeModal === 'TUTORIAL') {
+      this.progressRepo.markTutorialSeen();
+    }
+    if (this.activeModal !== 'NONE') {
+      this.activeModal = 'NONE';
+      this.soundEngine.playUiClick();
+    }
+  }
+
+  public onUiAction(action: UiActionPayload): void {
+    switch (action.type) {
+      case 'TOGGLE_MUTE': {
+        this.soundEngine.toggleMute();
+        break;
+      }
+      case 'OPEN_MODAL': {
+        this.openOrCloseModal(action.modal);
+        break;
+      }
+      case 'CLOSE_MODAL': {
+        this.closeModal();
+        break;
+      }
+      case 'TOGGLE_CALLOUTS': {
+        this.toggleCallouts();
+        break;
+      }
+      case 'SET_TUTORIAL_TAB': {
+        this.tutorialTab = action.tab;
+        this.soundEngine.playUiClick();
+        break;
+      }
+      case 'SET_SHOP_TAB': {
+        this.shopTab = action.tab;
+        this.soundEngine.playUiClick();
+        break;
+      }
+      case 'BUY_OR_EQUIP': {
+        this.handleBuyOrEquip(action.category, action.itemId);
+        break;
+      }
+      case 'SELECT_STAGE': {
+        const unlocked = this.progressRepo.getProfile().unlockedStage;
+        if (action.stageNumber <= unlocked) {
+          this.soundEngine.playUiClick();
+          this.activeModal = 'NONE';
+          this.loadStage(action.stageNumber);
+        } else {
+          this.soundEngine.playUiDeny();
+        }
+        break;
+      }
+    }
+  }
+
+  private handleBuyOrEquip(category: 'RULERS' | 'PENCILS' | 'CAPS', itemId: string): void {
+    if (category === 'RULERS') {
+      const spec = this.rulerRepo.getRulerSpec(itemId as RulerSpecId);
+      const res = this.progressRepo.buyOrEquipRuler(spec.id, spec.pricePt);
+      if (!res.success) {
+        this.soundEngine.playUiDeny();
+        return;
+      }
+      if (res.purchased) this.soundEngine.playPurchase();
+      else this.soundEngine.playUiClick();
+      // 装備定規が変わったら現在ステージを再構築して新定規を即座に盤面へ反映
+      this.loadStage(this.currentStageNumber);
+      return;
+    }
+
+    if (category === 'PENCILS') {
+      const spec = this.rulerRepo.getPencilSpec(itemId as PencilSpecId);
+      const res = this.progressRepo.buyOrEquipPencil(spec.id, spec.pricePt);
+      if (!res.success) {
+        this.soundEngine.playUiDeny();
+        return;
+      }
+      if (res.purchased) this.soundEngine.playPurchase();
+      else this.soundEngine.playUiClick();
+      return;
+    }
+
+    const spec = this.rulerRepo.getCapSpec(itemId as CapSpecId);
+    const res = this.progressRepo.buyOrEquipCap(spec.id, spec.pricePt);
+    if (!res.success) {
+      this.soundEngine.playUiDeny();
+      return;
+    }
+    if (res.purchased) this.soundEngine.playPurchase();
+    else this.soundEngine.playUiClick();
   }
 
   public queryPlayerRulerTarget(): {
@@ -149,26 +268,32 @@ export class GameBattleViewModel {
     spec: RulerSpec;
     position: Vec2;
     yaw: number;
+    maxChargeScale: number;
   } | null {
-    // ALL_CLEAR 中のクリックで Stage 1 から再スタート可能にする
+    if (this.activeModal !== 'NONE') {
+      return null;
+    }
     if (this.turnPhase === 'ALL_CLEAR') {
-      this.loadStage(1);
+      this.activeModal = 'STAGE_SELECT';
       return null;
     }
 
     const player = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
     if (!player) return null;
     const { yaw } = extractEulerAndFlip(player.body.quaternion);
+    const capSpec = this.rulerRepo.getCapSpec(this.progressRepo.getProfile().equippedCapId);
+
     return {
       canInteract: this.turnPhase === 'PLAYER_AIM' || this.turnPhase === 'PLAYER_CHARGING',
       spec: player.spec,
       position: { x: player.body.position.x, y: player.body.position.y },
-      yaw
+      yaw,
+      maxChargeScale: capSpec.maxChargeScale
     };
   }
 
   public onAnchorDown(anchorLocal: Vec2): void {
-    if (this.turnPhase !== 'PLAYER_AIM') return;
+    if (this.activeModal !== 'NONE' || this.turnPhase !== 'PLAYER_AIM') return;
     this.turnPhase = 'PLAYER_CHARGING';
     this.chargeAnchorLocal = anchorLocal;
     this.chargeBendRatio = 0;
@@ -203,13 +328,22 @@ export class GameBattleViewModel {
   }): void {
     if (this.turnPhase !== 'PLAYER_CHARGING') return;
 
+    const profile = this.progressRepo.getProfile();
+    const pencil = this.rulerRepo.getPencilSpec(profile.equippedPencilId);
+    const cap = this.rulerRepo.getCapSpec(profile.equippedCapId);
+
     this.physicsWorld.applyEdgeSnapImpulse(
       'ruler_player',
       params.anchorLocal,
       params.launchDirWorld,
-      params.chargePower
+      params.chargePower,
+      {
+        powerScale: pencil.powerScale * cap.powerScale,
+        spinTorqueScale: pencil.spinTorqueScale,
+        hopZScale: cap.hopZScale
+      }
     );
-    this.soundEngine.playFlick(params.chargePower);
+    this.soundEngine.playFlick(Math.min(1, params.chargePower));
     this.shakeIntensity = Math.max(this.shakeIntensity, params.chargePower * 0.25);
 
     this.chargeBendRatio = 0;
@@ -228,17 +362,20 @@ export class GameBattleViewModel {
     }
   }
 
-  // --- Main Frame Update (UDF Step) ---
+  // --- Main Frame Update ---
 
-  /**
-   * 1フレーム分のゲーム進行・物理演算・音響同期を実行し、最新の GameBattleUiState を返す
-   */
   public update(dtSec: number): GameBattleUiState {
     const dt = Math.min(0.05, Math.max(0.001, dtSec));
     this.shakePhase += dt * 48.0;
     this.shakeIntensity *= Math.exp(-10.0 * dt);
+    this.lastPointDelta.ageSec += dt;
 
-    // ヒットストップ消化（40ms 基準）
+    // モーダルオープン中は物理を一時停止し環境アニメーションのみ緩やかに維持
+    if (this.activeModal !== 'NONE') {
+      this.soundEngine.updateSlide(0, 0);
+      return this.buildUiState();
+    }
+
     if (this.hitStopRemainingMs > 0) {
       this.hitStopRemainingMs = Math.max(0, this.hitStopRemainingMs - dt * 1000);
       this.updateEffects(dt * 0.25);
@@ -248,7 +385,6 @@ export class GameBattleViewModel {
     switch (this.turnPhase) {
       case 'PLAYER_AIM':
       case 'PLAYER_CHARGING': {
-        // 待機中も気流・結露環境と微細物理を維持更新
         this.stepPhysicsAndSyncAudio(dt);
         break;
       }
@@ -281,7 +417,7 @@ export class GameBattleViewModel {
       case 'CPU_CHARGING': {
         this.stepPhysicsAndSyncAudio(dt);
         this.phaseTimerSec += dt;
-        const chargeDuration = 0.48;
+        const chargeDuration = 0.46;
         const progress = Math.min(1.0, this.phaseTimerSec / chargeDuration);
         const plan = this.cpuShotPlan;
         if (plan) {
@@ -314,10 +450,8 @@ export class GameBattleViewModel {
         this.simElapsedSec += dt;
         this.stepPhysicsAndSyncAudio(dt);
 
-        // 落下検知
         const fallen = this.checkFallenRuler();
         if (fallen) {
-          this.fallenLoserOwner = fallen;
           this.turnPhase = 'ROUND_FALLING';
           this.phaseTimerSec = 0;
           this.soundEngine.updateSlide(0, 0);
@@ -326,7 +460,6 @@ export class GameBattleViewModel {
           break;
         }
 
-        // 静止検知 -> 次ターン遷移
         if (this.physicsWorld.areAllBodiesSettled() || this.simElapsedSec > 6.5) {
           this.settleTimerSec += dt;
           if (this.settleTimerSec >= 0.22 || this.simElapsedSec > 6.5) {
@@ -351,20 +484,27 @@ export class GameBattleViewModel {
           }
         }
         if (this.phaseTimerSec >= 0.62) {
-          // 同時落下の引き分け時はプレイヤー再挑戦（STAGE_FAIL扱い）、CPUが先に落ちれば勝利
           const cpuRuler = this.physicsWorld.rulers.find((r) => r.owner === 'CPU');
           const playerRuler = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
           const isWin = Boolean(cpuRuler?.isFallen && !playerRuler?.isFallen);
 
           this.soundEngine.playResult(isWin);
           this.phaseTimerSec = 0;
+
           if (isWin) {
+            const pencil = this.rulerRepo.getPencilSpec(this.progressRepo.getProfile().equippedPencilId);
+            const rawReward = this.stageConfig.rewardPoints * pencil.winPointBonusScale;
+            const { actualDelta } = this.progressRepo.recordWin(this.currentStageNumber, rawReward);
+            this.lastPointDelta = { delta: actualDelta, reason: 'WIN', ageSec: 0 };
+
             if (this.currentStageNumber >= this.stageRepo.getTotalStages()) {
               this.turnPhase = 'ALL_CLEAR';
             } else {
               this.turnPhase = 'STAGE_CLEAR';
             }
           } else {
+            const { actualDelta } = this.progressRepo.recordLoss(this.stageConfig.penaltyPoints);
+            this.lastPointDelta = { delta: actualDelta, reason: 'LOSE', ageSec: 0 };
             this.turnPhase = 'STAGE_FAIL';
           }
         }
@@ -373,7 +513,7 @@ export class GameBattleViewModel {
 
       case 'STAGE_CLEAR': {
         this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 1.25) {
+        if (this.phaseTimerSec >= 1.45) {
           this.loadStage(this.currentStageNumber + 1);
         }
         break;
@@ -381,7 +521,7 @@ export class GameBattleViewModel {
 
       case 'STAGE_FAIL': {
         this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 1.15) {
+        if (this.phaseTimerSec >= 1.35) {
           this.loadStage(this.currentStageNumber);
         }
         break;
@@ -400,7 +540,6 @@ export class GameBattleViewModel {
   private stepPhysicsAndSyncAudio(dt: number): void {
     const events = this.physicsWorld.step(dt);
 
-    // 衝突イベント -> 硬質アクリル衝突音 ＋ ヒットストップ(40ms) ＋ カメラシェイク ＋ スパーク
     for (const imp of events.impacts) {
       this.soundEngine.playHit(imp.intensity);
       this.shakeIntensity = Math.max(this.shakeIntensity, imp.intensity * 0.85);
@@ -414,39 +553,19 @@ export class GameBattleViewModel {
       }
     }
 
-    // 負圧急停止 / 結露着地イベント -> 吸着音 ＋ 波紋リング / 水飛沫パーティクル
     for (const snap of events.snapDowns) {
       this.soundEngine.playSnapDown(snap.isWet);
       if (snap.isWet) {
         for (let i = 0; i < 9; i++) {
           const ang = Math.random() * Math.PI * 2;
           const sp = 5 + Math.random() * 14;
-          this.spawnEffect(
-            'wet_splash',
-            snap.position.x,
-            snap.position.y,
-            Math.cos(ang) * sp,
-            Math.sin(ang) * sp,
-            0.28 + Math.random() * 0.22,
-            0.38,
-            'rgba(155, 228, 255, 0.88)'
-          );
+          this.spawnEffect('wet_splash', snap.position.x, snap.position.y, Math.cos(ang) * sp, Math.sin(ang) * sp, 0.28 + Math.random() * 0.22, 0.38, 'rgba(155, 228, 255, 0.88)');
         }
       } else {
-        this.spawnEffect(
-          'snap_ring',
-          snap.position.x,
-          snap.position.y,
-          0,
-          0,
-          3.5,
-          0.34,
-          'rgba(215, 242, 255, 0.65)'
-        );
+        this.spawnEffect('snap_ring', snap.position.x, snap.position.y, 0, 0, 3.5, 0.34, 'rgba(215, 242, 255, 0.65)');
       }
     }
 
-    // 連続滑走摩擦音の更新 ＆ 正圧エアクッション滑走トレイル生成
     let maxSlideSpeed = 0;
     let dominantAirRatio = 0;
     this.trailSpawnAccum += dt;
@@ -463,7 +582,7 @@ export class GameBattleViewModel {
         dominantAirRatio = r.packetSummary.airRatio;
       }
 
-      if (canSpawnTrail && sp > 18.0 && r.packetSummary.airRatio > 0.32) {
+      if (canSpawnTrail && sp > 16.0 && r.packetSummary.airRatio > 0.32) {
         this.spawnEffect(
           'air_trail',
           r.body.position.x + (Math.random() - 0.5) * 1.6,
@@ -485,7 +604,6 @@ export class GameBattleViewModel {
   }
 
   private checkFallenRuler(): 'PLAYER' | 'CPU' | null {
-    // どちらかの重心が机外へ落下したか検査（CPU落下を優先チェック）
     const cpu = this.physicsWorld.rulers.find((r) => r.owner === 'CPU');
     const player = this.physicsWorld.rulers.find((r) => r.owner === 'PLAYER');
     if (cpu?.isFallen) return 'CPU';
@@ -535,13 +653,172 @@ export class GameBattleViewModel {
     }
   }
 
+  /**
+   * 盤面上の定規・障害物・空間環境スポットに対するフローティング特徴説明を抽出する
+   */
+  private computeActiveCallouts(
+    rulers: ReadonlyArray<RulerRenderState>,
+    obstacles: ReadonlyArray<ObstacleRenderState>
+  ): ReadonlyArray<FloatingCalloutItem> {
+    if (
+      this.activeModal !== 'NONE' ||
+      this.turnPhase === 'PLAYER_CHARGING' ||
+      this.turnPhase === 'SIMULATING' ||
+      this.turnPhase === 'ROUND_FALLING'
+    ) {
+      return [];
+    }
+
+    // [i] 一括表示モード：ステージ上の主要オブジェクトすべての説明ピンを返す
+    if (this.showAllCallouts) {
+      const all: FloatingCalloutItem[] = [];
+      for (const r of rulers) {
+        all.push({
+          id: `callout_${r.id}`,
+          title: `${r.owner === 'PLAYER' ? '自機' : '敵機'}: ${r.spec.name}`,
+          badge: r.spec.badge,
+          summary: r.spec.summary,
+          accentColor: r.owner === 'PLAYER' ? '#58c4ff' : '#ff9248',
+          targetWorld: { x: r.position3D.x, y: r.position3D.y }
+        });
+      }
+      for (const o of obstacles) {
+        all.push({
+          id: `callout_${o.id}`,
+          title: o.name,
+          badge: o.badge,
+          summary: o.summary,
+          accentColor: o.kind === 'water_bottle' ? '#68d4ff' : '#a8c0ff',
+          targetWorld: { x: o.position3D.x, y: o.position3D.y }
+        });
+      }
+      if (this.stageConfig.sunbeams.length > 0) {
+        const s = this.stageConfig.sunbeams[0];
+        all.push({
+          id: 'callout_sunbeam',
+          title: '陽だまりサーマル',
+          badge: '上昇気流',
+          summary: '微弱な上昇気流で滑走が伸び、相手への3D乗り上げが起きやすい。',
+          accentColor: '#ffd966',
+          targetWorld: s.center
+        });
+      }
+      if (this.stageConfig.coldSources.length > 0) {
+        const c = this.stageConfig.coldSources[0];
+        all.push({
+          id: 'callout_condensation',
+          title: '結露（水膜吸着）ゾーン',
+          badge: '表面張力ロック',
+          summary: '水筒の風下に発生。水の表面張力で定規がピタッと吸着（超高速通過で乾燥）。',
+          accentColor: '#7be0ff',
+          targetWorld: { x: c.center.x + 5.5, y: c.center.y }
+        });
+      }
+      return all;
+    }
+
+    // 通常ホバーモード：マウスカーソル直下のオブジェクトまたは空間現象を1件表示
+    const wx = this.pointerWorld.x;
+    const wy = this.pointerWorld.y;
+
+    // 1. 定規のホバー判定
+    for (const r of rulers) {
+      const dx = wx - r.position3D.x;
+      const dy = wy - r.position3D.y;
+      const c = Math.cos(r.rotation3D.yaw);
+      const s = Math.sin(r.rotation3D.yaw);
+      const lx = dx * c + dy * s;
+      const ly = -dx * s + dy * c;
+      if (isPointInConvexPolygon(lx * 0.92, ly * 0.92, r.spec.localPolygon)) {
+        return [
+          {
+            id: `hover_${r.id}`,
+            title: `${r.owner === 'PLAYER' ? '【自機】' : '【敵機】'}${r.spec.name}`,
+            badge: r.spec.badge,
+            summary: r.spec.summary,
+            accentColor: r.owner === 'PLAYER' ? '#58c4ff' : '#ff9248',
+            targetWorld: { x: r.position3D.x, y: r.position3D.y }
+          }
+        ];
+      }
+    }
+
+    // 2. 立体障害物のホバー判定
+    for (const o of obstacles) {
+      const dist = Math.hypot(wx - o.position3D.x, wy - o.position3D.y);
+      const hitR = o.kind === 'water_bottle' ? (o.radius ?? 3.6) + 0.8 : 3.4;
+      if (dist <= hitR) {
+        return [
+          {
+            id: `hover_${o.id}`,
+            title: o.name,
+            badge: o.badge,
+            summary: o.summary,
+            accentColor: o.kind === 'water_bottle' ? '#68d4ff' : '#a8c0ff',
+            targetWorld: { x: o.position3D.x, y: o.position3D.y }
+          }
+        ];
+      }
+    }
+
+    // 3. 机上の空間パケット創発スポット判定
+    if (
+      Math.abs(wx) <= this.stageConfig.deskWidth * 0.5 &&
+      Math.abs(wy) <= this.stageConfig.deskHeight * 0.5
+    ) {
+      const sample = this.packetGrid.sampleAt(wx, wy);
+      if (sample.condensation > 0.24) {
+        return [
+          {
+            id: 'hover_wet',
+            title: '結露（水膜吸着）エリア',
+            badge: '創発：メニスカス吸着',
+            summary: '水筒の風下に生じた微細水膜。表面張力で定規が強力に貼り付く（超高速通過で吹き飛び乾燥）。',
+            accentColor: '#7be0ff',
+            targetWorld: { x: wx, y: wy }
+          }
+        ];
+      }
+      if (sample.temperature > 0.68) {
+        return [
+          {
+            id: 'hover_sun',
+            title: '陽だまりサーマル',
+            badge: '創発：上昇気流',
+            summary: '日光で温められた空気膨張スポット。滑走距離が伸び、相手定規の上へ乗り上げやすくなる。',
+            accentColor: '#ffd966',
+            targetWorld: { x: wx, y: wy }
+          }
+        ];
+      }
+      if (sample.roughness > 0.58) {
+        return [
+          {
+            id: 'hover_scratch',
+            title: '深い傷・木目溝トラップ',
+            badge: '創発：負圧急停止',
+            summary: 'ここを跨ぐとエアクッションの空気が抜け、ベンチュリ負圧で机に吸い付く急ブレーキが発生！',
+            accentColor: '#ff8a65',
+            targetWorld: { x: wx, y: wy }
+          }
+        ];
+      }
+    }
+
+    return [];
+  }
+
   private buildUiState(): GameBattleUiState {
+    const profile = this.progressRepo.getProfile();
+    const equippedRulerSpec = this.rulerRepo.getRulerSpec(profile.equippedRulerId);
+    const equippedPencilSpec = this.rulerRepo.getPencilSpec(profile.equippedPencilId);
+    const equippedCapSpec = this.rulerRepo.getCapSpec(profile.equippedCapId);
+
     const rulersSnapshot: RulerRenderState[] = this.physicsWorld.rulers
       .map((r) => {
         const rot = extractEulerAndFlip(r.body.quaternion);
         const speed = Math.hypot(r.body.velocity.x, r.body.velocity.y);
 
-        // チャージ中または発射直後の減衰しなり量を合成
         let bendRatio = 0;
         let anchorLocal: Vec2 = { x: 0, y: 0 };
         let bendDirLocal: Vec2 = r.bendDirectionLocal;
@@ -587,7 +864,6 @@ export class GameBattleViewModel {
           fallAnimProgress: this.fallProgressMap.get(r.id) ?? 0
         };
       })
-      // Z座標が高い定規ほど手前に描画（Zソート）
       .sort((a, b) => a.position3D.z - b.position3D.z);
 
     const obstaclesSnapshot: ObstacleRenderState[] = this.physicsWorld.obstacles.map((o) => {
@@ -595,6 +871,9 @@ export class GameBattleViewModel {
       return {
         id: o.id,
         kind: o.kind,
+        name: o.spec.name,
+        badge: o.spec.badge,
+        summary: o.spec.summary,
         position3D: {
           x: o.body.position.x,
           y: o.body.position.y,
@@ -608,7 +887,6 @@ export class GameBattleViewModel {
       };
     });
 
-    // カーソルおよびアンカー状態の算出
     let activeAnchorWorld: Vec2 | null = null;
     let isCpuVirtualCap = false;
     let cursorWorldPos = this.pointerWorld;
@@ -634,15 +912,28 @@ export class GameBattleViewModel {
       }
     }
 
-    // 未使用警告防止のため fallenLoserOwner も参照可能に保持
     const bannerProgress =
       this.turnPhase === 'STAGE_CLEAR' || this.turnPhase === 'STAGE_FAIL' || this.turnPhase === 'ALL_CLEAR'
-        ? Math.min(1, this.phaseTimerSec / 0.35) + (this.fallenLoserOwner ? 0 : 0)
+        ? Math.min(1, this.phaseTimerSec / 0.35)
         : 0;
 
     return {
       stageIndex: this.currentStageNumber,
       totalStages: this.stageRepo.getTotalStages(),
+      activeModal: this.activeModal,
+      tutorialTab: this.tutorialTab,
+      shopTab: this.shopTab,
+      playerProfile: profile,
+      equippedRulerSpec,
+      equippedPencilSpec,
+      equippedCapSpec,
+      catalogRulers: this.rulerRepo.getAllRulerSpecs(),
+      catalogPencils: this.rulerRepo.getAllPencilSpecs(),
+      catalogCaps: this.rulerRepo.getAllCapSpecs(),
+      allStages: this.stageRepo.getAllStageConfigs(),
+      lastPointDelta: { ...this.lastPointDelta },
+      showAllCallouts: this.showAllCallouts,
+      activeCallouts: this.computeActiveCallouts(rulersSnapshot, obstaclesSnapshot),
       turnPhase: this.turnPhase,
       activeActor: this.activeActor,
       isMuted: this.soundEngine.getMuted(),
@@ -667,7 +958,9 @@ export class GameBattleViewModel {
             : null,
         chargeRatio: this.chargeBendRatio,
         edgeProximityRatio: this.chargeEdgeProximity,
-        isCpuVirtualCap
+        isCpuVirtualCap,
+        pencilSpec: equippedPencilSpec,
+        capSpec: equippedCapSpec
       },
       effects: this.effects as ReadonlyArray<VisualEffectItem>,
       bannerProgress

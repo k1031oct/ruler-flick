@@ -1,10 +1,9 @@
+import type { CapSpec, PencilSpec } from '../core/EquipmentCatalog';
 import type { ObstacleKind, RulerSpec, Vec2, Vec3 } from '../core/RulerModels';
 import type { SpatialPacketGrid } from '../core/SpatialPacketGrid';
 import type { StageConfig } from '../core/StageData';
+import type { PlayerProfileState } from '../repository/PlayerProgressRepository';
 
-/**
- * ターン進行フェーズ定義
- */
 export type TurnPhase =
   | 'PLAYER_AIM'
   | 'PLAYER_CHARGING'
@@ -16,9 +15,10 @@ export type TurnPhase =
   | 'STAGE_FAIL'
   | 'ALL_CLEAR';
 
-/**
- * 1本の定規の描画スナップショット状態
- */
+export type ActiveModal = 'NONE' | 'TUTORIAL' | 'SHOP' | 'STAGE_SELECT';
+export type TutorialTab = 'CONTROLS' | 'PHENOMENA';
+export type ShopTab = 'RULERS' | 'PENCILS' | 'CAPS';
+
 export interface RulerRenderState {
   readonly id: string;
   readonly owner: 'PLAYER' | 'CPU';
@@ -45,12 +45,12 @@ export interface RulerRenderState {
   readonly fallAnimProgress: number;
 }
 
-/**
- * 立体障害物の描画スナップショット状態
- */
 export interface ObstacleRenderState {
   readonly id: string;
   readonly kind: ObstacleKind;
+  readonly name: string;
+  readonly badge: string;
+  readonly summary: string;
   readonly position3D: Vec3;
   readonly yaw: number;
   readonly radius?: number;
@@ -59,9 +59,6 @@ export interface ObstacleRenderState {
   readonly heightZ: number;
 }
 
-/**
- * 視覚エフェクト要素（滑走トレイル・負圧波紋リング・水飛沫・衝突スパーク）
- */
 export type VisualEffectKind = 'air_trail' | 'snap_ring' | 'wet_splash' | 'hit_spark';
 
 export interface VisualEffectItem {
@@ -77,9 +74,6 @@ export interface VisualEffectItem {
   readonly color: string;
 }
 
-/**
- * えんぴつ＋キャップのカスタムカーソルおよびチャージガイド描画状態
- */
 export interface PencilCursorRenderState {
   readonly worldPos: Vec2;
   readonly screenPos: Vec2;
@@ -89,14 +83,46 @@ export interface PencilCursorRenderState {
   readonly chargeRatio: number;
   readonly edgeProximityRatio: number;
   readonly isCpuVirtualCap: boolean;
+  readonly pencilSpec: PencilSpec;
+  readonly capSpec: CapSpec;
 }
 
 /**
- * View Layer (Renderer) に渡されるイミュータブルなルート UI 状態 (DATA_FLOW.md 準拠)
+ * オブジェクト・空間環境ゾーンのフローティング特徴説明アイテム
+ */
+export interface FloatingCalloutItem {
+  readonly id: string;
+  readonly title: string;
+  readonly badge: string;
+  readonly summary: string;
+  readonly accentColor: string;
+  readonly targetWorld: Vec2;
+}
+
+/**
+ * View Layer (Renderer) に渡されるイミュータブルなルート UI 状態 (DATA_FLOW.md v2.0 準拠)
  */
 export interface GameBattleUiState {
   readonly stageIndex: number;
   readonly totalStages: number;
+  readonly activeModal: ActiveModal;
+  readonly tutorialTab: TutorialTab;
+  readonly shopTab: ShopTab;
+  readonly playerProfile: PlayerProfileState;
+  readonly equippedRulerSpec: RulerSpec;
+  readonly equippedPencilSpec: PencilSpec;
+  readonly equippedCapSpec: CapSpec;
+  readonly catalogRulers: ReadonlyArray<RulerSpec>;
+  readonly catalogPencils: ReadonlyArray<PencilSpec>;
+  readonly catalogCaps: ReadonlyArray<CapSpec>;
+  readonly allStages: ReadonlyArray<StageConfig>;
+  readonly lastPointDelta: {
+    readonly delta: number;
+    readonly reason: 'WIN' | 'LOSE' | null;
+    readonly ageSec: number;
+  };
+  readonly showAllCallouts: boolean;
+  readonly activeCallouts: ReadonlyArray<FloatingCalloutItem>;
   readonly turnPhase: TurnPhase;
   readonly activeActor: 'PLAYER' | 'CPU';
   readonly isMuted: boolean;
@@ -109,10 +135,8 @@ export interface GameBattleUiState {
   readonly stageConfig: StageConfig;
   readonly packetGrid: SpatialPacketGrid;
   readonly obstacles: ReadonlyArray<ObstacleRenderState>;
-  /** Z座標昇順（高いものほど手前）にソートされた定規リスト */
   readonly rulers: ReadonlyArray<RulerRenderState>;
   readonly cursorState: PencilCursorRenderState;
   readonly effects: ReadonlyArray<VisualEffectItem>;
-  /** ステージ勝敗オーバーレイアニメーション進行度 (0..1) */
   readonly bannerProgress: number;
 }

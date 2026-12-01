@@ -1,13 +1,14 @@
 import { Renderer } from './core/Renderer';
 import { SoundEngine } from './core/SoundEngine';
 import { SnapController } from './input/SnapController';
+import { PlayerProgressRepository } from './repository/PlayerProgressRepository';
 import { RulerSpecRepository } from './repository/RulerSpecRepository';
 import { StageEnvironmentRepository } from './repository/StageEnvironmentRepository';
 import { GameBattleViewModel } from './viewmodel/GameBattleViewModel';
 
 /**
- * RULER FLICK エントリポイント
- * 起動即プレイのフルスクリーン Canvas ループと MVVM + Repository の結線を行う
+ * RULER FLICK v2.0 エントリポイント
+ * フルスクリーン Canvas ループと MVVM + Repository の結線を行う
  */
 function bootstrap(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -15,18 +16,17 @@ function bootstrap(): void {
     throw new Error('#game-canvas が見つかりません');
   }
 
-  // Repository & Core Engine インスタンス化
   const stageRepo = new StageEnvironmentRepository();
   const rulerRepo = new RulerSpecRepository();
+  const progressRepo = new PlayerProgressRepository(stageRepo.getTotalStages());
   const soundEngine = new SoundEngine();
   const renderer = new Renderer(canvas);
-  const viewModel = new GameBattleViewModel(stageRepo, rulerRepo, soundEngine);
+  const viewModel = new GameBattleViewModel(stageRepo, rulerRepo, progressRepo, soundEngine);
 
-  // 入力コントローラ結線
   new SnapController(canvas, renderer, {
     onFirstInteraction: () => viewModel.onFirstInteraction(),
     onPointerMove: (worldPos, screenPos) => viewModel.onPointerMove(worldPos, screenPos),
-    onMuteToggle: () => viewModel.onMuteToggle(),
+    onUiAction: (action) => viewModel.onUiAction(action),
     queryPlayerRulerTarget: () => viewModel.queryPlayerRulerTarget(),
     onAnchorDown: (anchorLocal) => viewModel.onAnchorDown(anchorLocal),
     onBendDrag: (params) => viewModel.onBendDrag(params),
@@ -34,27 +34,34 @@ function bootstrap(): void {
     onCancelCharge: () => viewModel.onCancelCharge()
   });
 
-  // キーボードショートカット (1〜5 でステージ切替検証、M でミュート、R でリスタート)
+  // キーボードショートカット (Esc: モーダル閉じる, Tab/I: 特徴説明一括切替, H: 図解ガイド, S: ショップ, R: リスタート, M: ミュート)
   window.addEventListener('keydown', (e) => {
     viewModel.onFirstInteraction();
-    if (e.key >= '1' && e.key <= '5') {
-      viewModel.loadStage(Number(e.key));
+    if (e.key === 'Escape') {
+      viewModel.closeModal();
+    } else if (e.key === 'Tab' || e.key === 'i' || e.key === 'I') {
+      e.preventDefault();
+      viewModel.toggleCallouts();
+    } else if (e.key === 'h' || e.key === 'H' || e.key === '?') {
+      viewModel.openOrCloseModal('TUTORIAL');
+    } else if (e.key === 's' || e.key === 'S') {
+      viewModel.openOrCloseModal('SHOP');
     } else if (e.key === 'm' || e.key === 'M') {
-      viewModel.onMuteToggle();
+      viewModel.onUiAction({ type: 'TOGGLE_MUTE' });
     } else if (e.key === 'r' || e.key === 'R') {
       const state = viewModel.update(0.001);
-      viewModel.loadStage(state.stageIndex);
+      if (state.activeModal === 'NONE') {
+        viewModel.loadStage(state.stageIndex);
+      }
     }
   });
 
-  // リサイズ追従
   const handleResize = (): void => {
     renderer.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
   };
   window.addEventListener('resize', handleResize);
   handleResize();
 
-  // 60fps アニメーションループ
   let prevTime = performance.now();
   const loop = (now: number): void => {
     const dt = (now - prevTime) / 1000;

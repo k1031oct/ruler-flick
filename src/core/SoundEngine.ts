@@ -335,6 +335,69 @@ export class SoundEngine {
     });
   }
 
+  /**
+   * UIボタン・タブ・装備変更時の軽快なクリック音
+   */
+  public playUiClick(): void {
+    if (!this.ensureReady()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(760, now);
+    osc.frequency.exponentialRampToValueAtTime(1120, now + 0.035);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+    osc.connect(gain);
+    gain.connect(this.masterGain!);
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  /**
+   * ショップでアイテムを購入した際の明るいコイン・チャイム音
+   */
+  public playPurchase(): void {
+    if (!this.ensureReady()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const freqs = [880, 1318.5];
+    freqs.forEach((f, idx) => {
+      const start = now + idx * 0.055;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, start);
+      gain.gain.setValueAtTime(0.22, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.20);
+      osc.connect(gain);
+      gain.connect(this.masterGain!);
+      osc.start(start);
+      osc.stop(start + 0.21);
+    });
+  }
+
+  /**
+   * ポイント不足・未解放クリック時の控えめな拒否トーン
+   */
+  public playUiDeny(): void {
+    if (!this.ensureReady()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.linearRampToValueAtTime(145, now + 0.09);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
+    osc.connect(gain);
+    gain.connect(this.masterGain!);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
   private ensureReady(): boolean {
     if (!this.ctx || !this.masterGain) {
       return false;

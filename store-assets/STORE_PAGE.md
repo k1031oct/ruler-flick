@@ -56,21 +56,23 @@ Remember classroom **Ruler Wars**—pressing a plastic pencil cap onto the corne
   * **Condensation Water-Film Grip**: Shelter behind a cold water bottle where moisture condenses—surface tension locks rulers into an immovable fortress (unless blasted dry at high speed!).
   * **Sunbeam Thermals**: Ride warm window sunbeams for extended glide and 3D ramp-ups over enemy rulers.
 * **True 3D Thin-Plate Collisions**: Tapered acrylic bevels wedge underneath opponents to flip them up, ride over their backs, or flip 180 degrees upside down.
-* **5 Handcrafted Desk Stages**: Battle against Standard Acrylic, Whip-Thin PET, Eccentric Set-Square, Curved Protractor, and the Heavy Aluminum Boss Ruler.
-* **100% Procedural Audio & Vector Visuals**: Crisp Web Audio synthesizer snaps, acrylic clacks, and air-slide whooshes—all packed into a crisp standalone Windows executable.
+* **15 Handcrafted Desk Stages & Point Economy**: Earn points on victory and risk losing points on defeat, scaled across ★1 to ★5 difficulty worlds!
+* **Unlock & Customize Your Loadout (17 Gear Items)**: Spend points in the Shop to unlock **7 Rulers** (Acrylic, Whip PET, Set-Square, Protractor, Classic Bamboo, Carbon Aero, Heavy Aluminum), **5 Pencils**, and **5 Pencil Caps**!
+* **Visual Illustrated Guide & Floating Object Callouts**: Illustrated diagrams explain controls & emergent physics, plus hover over any object or desk zone for instant tactical callouts.
+* **100% Procedural Audio & Vector Visuals**: Crisp Web Audio synthesizer snaps, acrylic clacks, and air-slide whooshes—all packed into a standalone Windows executable.
 
 ---
 
 ### 日本語紹介 / Japanese Overview
 
-**『RULER FLICK』**は、小学生時代の休み時間に誰もが熱中した**「定規戦争（えんぴつキャップで定規の端を押さえて弾き、相手の定規を机から落とす遊び）」**を、**言語説明ゼロの直感UI × 軽量3D薄板物理 × 高解像度「空間パケット」環境シミュレーション**で再現したPC向けマイクロゲームです。
+**『RULER FLICK』**は、小学生時代の休み時間に誰もが熱中した**「定規戦争（えんぴつキャップで定規の端を押さえて弾き、相手の定規を机から落とす遊び）」**を、**図解ガイド付き直感UI × 軽量3D薄板物理 × 高解像度「空間パケット」環境シミュレーション × ポイント装備ショップ**で再現したPC向け物理ゲームです。
 
-* **押し付け＆縁越えスナップ（Edge-Snap）操作**: 定規の上をえんぴつキャップで押さえて弓なりにしならせ、エッジを外れた瞬間に「パシッ！」と弾き飛ばす手触りを完全再現。押さえる位置によって激しいスピンやホップが変化します。
-* **机の「環境」を読む空間パケット物理**:
+* **押し付け＆縁越えスナップ（Edge-Snap）操作（図解チュートリアル付き）**: 定規の上をえんぴつキャップで押さえて弓なりにしならせ、エッジを外れた瞬間に「パシッ！」と弾き飛ばす手触りを完全再現。
+* **机の「環境」を読む4つの創発空間物理（フローティング説明対応）**:
   * **エアクッション滑走＆負圧急停止**: ツヤのある机面では空気の層に乗って「スーッ」と滑り、深い傷や減速時に「ピタッ」と吸い付いて止まります。
   * **風裏の結露（水膜吸着）**: 冷たい水筒の影（無風地帯）に発生する微細な結露エリアでは、水の表面張力で定規が強力に吸着します。
   * **陽だまり上昇気流＆3D潜り込み**: 日光スポットでの浮揚や、薄いテーパーエッジで相手の下に滑り込んで持ち上げる立体バトルが創発します。
-* **全5ステージ収録**: 直定規・薄型PET・三角定規・分度器・重戦車アルミ定規ボスが待ち受ける5つの机環境を攻略しよう！（Windows 64bit スタンドアロン `.exe` 同梱・`F11` フルスクリーン対応）
+* **全15ステージ ＆ ポイントショップ（全17種の定規・鉛筆・キャップ）**: 難易度に応じて勝利でポイント獲得・敗北でポイント減少！貯めたポイントで **7種の定規・5種の鉛筆・5種の鉛筆キャップ** を購入・装備して最強のセッティングを見つけよう！（`F11` フルスクリーン対応）
 ```
 
 ---

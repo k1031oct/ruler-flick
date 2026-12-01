@@ -2,11 +2,25 @@ import type { RulerSpec, Vec2 } from '../core/RulerModels';
 import { isPointInConvexPolygon } from '../core/SpatialPacketGrid';
 
 /**
- * スクリーン座標とワールド机面座標の相互変換インターフェース
+ * UIボタン・モーダル内のインタラクティブ要素アクション種別
+ */
+export type UiActionPayload =
+  | { readonly type: 'TOGGLE_MUTE' }
+  | { readonly type: 'OPEN_MODAL'; readonly modal: 'TUTORIAL' | 'SHOP' | 'STAGE_SELECT' }
+  | { readonly type: 'CLOSE_MODAL' }
+  | { readonly type: 'TOGGLE_CALLOUTS' }
+  | { readonly type: 'SET_TUTORIAL_TAB'; readonly tab: 'CONTROLS' | 'PHENOMENA' }
+  | { readonly type: 'SET_SHOP_TAB'; readonly tab: 'RULERS' | 'PENCILS' | 'CAPS' }
+  | { readonly type: 'BUY_OR_EQUIP'; readonly category: 'RULERS' | 'PENCILS' | 'CAPS'; readonly itemId: string }
+  | { readonly type: 'SELECT_STAGE'; readonly stageNumber: number };
+
+/**
+ * スクリーン座標とワールド机面座標の相互変換 ＆ UIヒットテストインターフェース
  */
 export interface ViewportCoordinateMapper {
   screenToWorld(clientX: number, clientY: number): Vec2;
-  isMuteButtonHit(clientX: number, clientY: number): boolean;
+  /** クリック位置にあるUIアクションを返す（モーダル表示中の背景クリック吸収時は 'BLOCKED'） */
+  hitTestUi(clientX: number, clientY: number): UiActionPayload | 'BLOCKED' | null;
 }
 
 /**
@@ -15,17 +29,16 @@ export interface ViewportCoordinateMapper {
 export interface SnapInputCallbacks {
   onFirstInteraction(): void;
   onPointerMove(worldPos: Vec2, screenPos: Vec2): void;
-  onMuteToggle(): void;
-  /** プレイヤーターン中に操作可能かどうかと、現在のプレイヤー定規姿勢を取得する */
+  onUiAction(action: UiActionPayload): void;
+  /** プレイヤーターン中に操作可能かどうかと、現在のプレイヤー定規姿勢＆キャップ補正を取得する */
   queryPlayerRulerTarget(): {
     canInteract: boolean;
     spec: RulerSpec;
     position: Vec2;
     yaw: number;
+    maxChargeScale: number;
   } | null;
-  /** 定規上での押し付けアンカー固定開始 */
   onAnchorDown(anchorLocal: Vec2, anchorWorld: Vec2): void;
-  /** ドラッグ中のしなり（曲がり）更新 */
   onBendDrag(params: {
     anchorLocal: Vec2;
     cursorWorld: Vec2;
@@ -33,18 +46,16 @@ export interface SnapInputCallbacks {
     bendRatio: number;
     distanceToEdgeRatio: number;
   }): void;
-  /** 縁越え発射（Edge-Snap）またはドラッグ解放発射 */
   onEdgeSnapFire(params: {
     anchorLocal: Vec2;
     launchDirWorld: Vec2;
     chargePower: number;
   }): void;
-  /** 押し付けキャンセル */
   onCancelCharge(): void;
 }
 
 /**
- * 「えんぴつキャップ押し付け ＆ 縁越えスナップ（Edge-Snap）」入力制御クラス
+ * 「えんぴつキャップ押し付け ＆ 縁越えスナップ（Edge-Snap）」＋ UIクリック振り分け入力制御クラス
  */
 export class SnapController {
   private activePointerId: number | null = null;
@@ -81,9 +92,13 @@ export class SnapController {
     const worldPos = this.mapper.screenToWorld(e.clientX, e.clientY);
     this.callbacks.onPointerMove(worldPos, screenPos);
 
-    // 右上ミュートアイコンのクリック判定
-    if (this.mapper.isMuteButtonHit(e.clientX, e.clientY)) {
-      this.callbacks.onMuteToggle();
+    // 1. HUD ボタン・モーダルUIのヒットテスト優先処理
+    const uiHit = this.mapper.hitTestUi(e.clientX, e.clientY);
+    if (uiHit === 'BLOCKED') {
+      return;
+    }
+    if (uiHit !== null) {
+      this.callbacks.onUiAction(uiHit);
       return;
     }
 
@@ -92,13 +107,11 @@ export class SnapController {
     const target = this.callbacks.queryPlayerRulerTarget();
     if (!target || !target.canInteract) return;
 
-    // クリック点がプレイヤー定規のローカルポリゴン内部にあるか判定（操作しやすいよう微小マージン許容）
     const localPt = this.worldToLocal(worldPos, target.position, target.yaw);
-    if (!this.isInsideRulerWithMargin(localPt, target.spec.localPolygon, 0.35)) {
+    if (!this.isInsideRulerWithMargin(localPt, target.spec.localPolygon, 0.40)) {
       return;
     }
 
-    // ポリゴン内部へクランプしてアンカーを固定
     const clampedLocal = this.clampInsidePolygon(localPt, target.spec.localPolygon);
     this.activePointerId = e.pointerId;
     this.isCharging = true;
@@ -134,14 +147,6 @@ export class SnapController {
     const dragY = worldPos.y - anchorWorld.y;
     const dragDist = Math.hypot(dragX, dragY);
 
-    // 押し付けドラッグについていく反動／弾き方向：
-    // えんぴつキャップで定規を押して縁から外す遊びでは、
-    // キャップを定規の縁側へグッと押し滑らせてエッジを越えた瞬間、押し込んだ反作用＆しなり解放で
-    // 「アンカーからドラッグした向きと逆向き（押し出した側）」または「押し滑らせた向き」のどちらが直感的か？
-    // 実際の定規戦争では：定規の端をキャップで上から押さえつけ、外側（手前・横の縁）へキャップを滑らせて
-    // パシッ！と縁から外れると、定規はキャップが抜けた反対側（前方＝相手側）へ猛烈に飛び出す！
-    // 同時に、相手側へ直接フリックしたいプレイヤーもいるため：
-    // 「アンカーからカーソルへのドラッグベクトル」に対し、カーソルが定規の縁へ向かって引き絞られている（スリングショット式：引いた逆＝相手方向へ発射）を基本としつつ、テンションラインで発射方向を100%明示する！
     let launchDirX = 0;
     let launchDirY = 1;
     if (dragDist > 0.05) {
@@ -150,20 +155,18 @@ export class SnapController {
     }
     this.lastLaunchDirWorld = { x: launchDirX, y: launchDirY };
 
-    // 剛性に応じたチャージ率計算（最大引き幅 約 6.5cm でフルチャージ）
+    const maxCapCharge = target.maxChargeScale;
     const maxPullDist = 5.8 / Math.sqrt(target.spec.stiffness);
-    const bendRatio = Math.min(1.0, dragDist / maxPullDist);
+    const bendRatio = Math.min(maxCapCharge, (dragDist / maxPullDist) * maxCapCharge);
     this.lastChargePower = bendRatio;
 
-    // 現在のカーソルローカル位置とポリゴン境界（エッジ）判定
     const cursorLocal = this.worldToLocal(worldPos, target.position, target.yaw);
     const insideStrict = isPointInConvexPolygon(cursorLocal.x, cursorLocal.y, target.spec.localPolygon);
     const edgeDistRatio = this.estimateEdgeProximityRatio(cursorLocal, target.spec.localPolygon);
 
-    // 縁越えスナップ発射（Edge-Snap Trigger）！
-    // 一定以上（0.45cm以上）引き絞った状態でカーソルが定規のエッジを跨いで外に出た瞬間、パシッ！と即座に解放される
+    // 縁越えスナップ発射（Edge-Snap Trigger）
     if (!insideStrict && dragDist >= 0.45) {
-      const firePower = Math.max(0.18, Math.min(1.0, dragDist / (maxPullDist * 0.82)));
+      const firePower = Math.max(0.18, Math.min(maxCapCharge, (dragDist / (maxPullDist * 0.82)) * maxCapCharge));
       const anchor = this.anchorLocal;
       const dir = this.lastLaunchDirWorld;
       this.resetChargeState();
@@ -192,7 +195,6 @@ export class SnapController {
     const dir = this.lastLaunchDirWorld;
     this.resetChargeState();
 
-    // 定規内で指を離した場合も、十分にしならせていれば発射、微小クリックならキャンセル
     if (power >= 0.14) {
       this.callbacks.onEdgeSnapFire({
         anchorLocal: anchor,
@@ -244,7 +246,7 @@ export class SnapController {
       const ex = b.x - a.x;
       const ey = b.y - a.y;
       const len = Math.hypot(ex, ey) || 1;
-      const signedDist = ((ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len);
+      const signedDist = (ex * (pt.y - a.y) - ey * (pt.x - a.x)) / len;
       if (signedDist < -margin) {
         return false;
       }
@@ -273,7 +275,6 @@ export class SnapController {
         minSignedDist = signedDist;
       }
     }
-    // 縁に近いほど 1.0 に近づく (緑 -> 黄 -> 赤 のテンションライン用)
     return Math.max(0, Math.min(1, 1 - minSignedDist / 1.8));
   }
 }

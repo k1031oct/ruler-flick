@@ -389,8 +389,10 @@ export class SpatialPacketGrid {
           // マイクロ・タービュランス（空気抜け臨界速度の微細ゆらぎ）
           const microTurb =
             (hashNoise2D(c * 0.81 + this.elapsedTime * 3.1, r * 0.81 - this.elapsedTime * 2.7) - 0.5) * 3.2;
-          // 陽だまりでは空気膨張により低速までエアクッションが持続しやすい
-          const vCrit = (11.5 - pGloss * 3.8 + pRough * 12.5 - thermalStrength * 2.8) + microTurb;
+          // 陽だまりおよびカーボンエアロ等の airGlideBonus により低速までエアクッションが持続しやすい
+          const vCrit =
+            (11.5 - pGloss * 3.8 + pRough * 12.5 - thermalStrength * 2.8 - (spec.airGlideBonus ?? 0)) +
+            microTurb;
 
           let mu = 0.20 + pRough * 0.28 + pTack * 0.35 + spec.baseGripBonus;
 

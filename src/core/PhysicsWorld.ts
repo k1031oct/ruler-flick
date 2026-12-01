@@ -278,40 +278,49 @@ export class PhysicsWorld {
    * @param rulerId 対象定規ID
    * @param anchorLocal 定規ローカル座標での押し付け点
    * @param launchDirWorld ワールド平面での発射単位方向ベクトル
-   * @param chargePower 正規化チャージ強度 (0..1)
+   * @param chargePower 正規化チャージ強度 (0..1.2)
+   * @param modifiers 装備中の鉛筆・キャップによる物理補正倍率
    */
   public applyEdgeSnapImpulse(
     rulerId: string,
     anchorLocal: Vec2,
     launchDirWorld: Vec2,
-    chargePower: number
+    chargePower: number,
+    modifiers: {
+      readonly powerScale?: number;
+      readonly spinTorqueScale?: number;
+      readonly hopZScale?: number;
+    } = {}
   ): void {
     const entity = this.rulers.find((r) => r.id === rulerId);
     if (!entity) return;
 
     const { body, spec } = entity;
-    const clampedPower = Math.max(0.06, Math.min(1.15, chargePower));
+    const clampedPower = Math.max(0.06, Math.min(1.30, chargePower));
+    const powerScale = modifiers.powerScale ?? 1.0;
+    const spinScale = modifiers.spinTorqueScale ?? 1.0;
+    const hopScale = modifiers.hopZScale ?? 1.0;
 
     // 薄型PET定規(低stiffness・軽量)はムチのように高初速で飛び、重戦車アルミは重厚に加速する
     const whipBonus = 1.0 + (1.15 - Math.min(1.15, spec.stiffness)) * 0.42;
-    const baseSpeed = (28.0 + clampedPower * 92.0) * whipBonus;
+    const baseSpeed = (28.0 + clampedPower * 92.0) * whipBonus * powerScale;
     const impulseMag = baseSpeed * spec.mass;
 
     // ワールド空間でのアンカー位置オフセット
     const anchorOffsetWorld = body.quaternion.vmult(new CANNON.Vec3(anchorLocal.x, anchorLocal.y, 0));
 
     // 水平推進インパルス + 曲がり復元による垂直ミニホップ成分 (+Z)
-    const verticalHop = (2.8 + clampedPower * 8.5 * spec.maxBendVisual * 3.2) * spec.mass;
+    const verticalHop = (2.8 + clampedPower * 8.5 * spec.maxBendVisual * 3.2) * spec.mass * hopScale;
     const impulse = new CANNON.Vec3(
       launchDirWorld.x * impulseMag,
       launchDirWorld.y * impulseMag,
       verticalHop
     );
 
-    // 偏心距離による回転トルク（端を押すほど激しくスピンする定規戦争の醍醐味）
+    // 偏心距離による回転トルク（鉛筆のスピン倍率補正も反映）
     const relPoint = new CANNON.Vec3(
-      anchorOffsetWorld.x * 0.68,
-      anchorOffsetWorld.y * 0.68,
+      anchorOffsetWorld.x * 0.68 * spinScale,
+      anchorOffsetWorld.y * 0.68 * spinScale,
       0.06
     );
     body.applyImpulse(impulse, relPoint);
