@@ -25,7 +25,7 @@ import type { GameRuleConfig, NamedRulePreset } from '../state/RulePresetStore';
 
 export type ScreenRoute = 'HOME' | 'SOLO_SELECT' | 'VERSUS_LOBBY' | 'BATTLE';
 
-export type ActiveModal = 'NONE' | 'TUTORIAL' | 'LIBRARY_SHOP' | 'RULE_EDITOR' | 'RESEARCH';
+export type ActiveModal = 'NONE' | 'TUTORIAL' | 'LIBRARY_SHOP' | 'RULE_EDITOR' | 'RESEARCH' | 'UPGRADE_DL';
 
 export type TutorialTab = 'CONTROLS' | 'PHENOMENA';
 
@@ -141,6 +141,9 @@ export interface ResearchModeState {
  * Master V2.0 ルート UI 状態ツリー (DATA_FLOW.md 完全準拠)
  */
 export interface GameBattleUiState {
+  readonly isWebTrial: boolean;
+  readonly trialMaxStage: number;
+  readonly upgradePromptContext: string;
   readonly route: ScreenRoute;
   readonly isReplayPlayback: boolean;
   readonly activeModal: ActiveModal;

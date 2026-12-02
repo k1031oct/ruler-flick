@@ -86,3 +86,13 @@
 | `└─ PC ホットシート＆キー補助` | マウス交互操作に加え、`WASD + Space`（1P）および `矢印キー + Enter`（2P）によるカーソル移動＆チャージ発射に対応 |
 | `└─ WebRTC P2P (4桁コード/QR)` | DataChannel でドラフト配置結果と発射ベクトル `{ anchorLocal, launchDirWorld, chargePower }` のみを同期 |
 | `└─ HTML5 ブラウザ & タッチ最適化` | `Renderer.uiScale` による小窓 iframe（`960×540` 等）・モバイル自動スケーリング、`[⛶]` Fullscreen API 切替、タッチヒット許容拡張（`0.95cm`）、`visibilitychange` バックグラウンド静音 |
+
+### 2.5 エディション分離（ブラウザ版テストプレイ `WEB_TRIAL` / ダウンロード完全版 `FULL`）フロー
+
+| エディション / アクション | データフロー | 挙動・制限仕様 |
+| :--- | :--- | :--- |
+| **`FULL`（Windows ダウンロード版 `.exe`）** | `build-win.mjs` (`RULER_FLICK_EDITION=FULL`) → `EditionConfig` | 全25ステージ・4体同時乱戦・全32種文具＆スキン・P2P通信・ルール編集・GIF保存すべて無制限解放 |
+| **`WEB_TRIAL`（HTML5 ブラウザ体験版）** | `vite build` (`__APP_EDITION__='WEB_TRIAL'`) → `EditionConfig` | ブラウザ上で操作感と創発物理を体験させ、ダウンロード製品版へ誘導するテストプレイ専用ビルド |
+| `└─ 体験開放範囲` | `GameBattleViewModel` | ソロ Stage 1〜5、ローカル2P試遊、購買部全32種のスペック＆ブラックジョーク図鑑閲覧、序盤文具9種の購入・装備、研究モード閲覧 |
+| `└─ 製品版ロック対象` | `LOCKED_ACTION` → `activeModal = 'UPGRADE_DL'` | Stage 6〜25、`👑 4体乱戦`、上位＆カオス闇文具23種の購入、P2Pオンライン対戦、カスタムルール編集、GIF出力 |
+| `└─ ダウンロード版導線` | `OPEN_DOWNLOAD_URL` (`UpgradeModal` / 常設DLボタン) | ホーム画面常設の `📥 完全版を入手` ボタン・Stage 5 制覇リザルト・ロック項目タップ時の専用案内モーダルからストアのダウンロード欄（`https://k1031oct.itch.io/ruler-flick#download`）へ直結遷移 |

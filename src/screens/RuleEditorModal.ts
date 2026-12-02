@@ -46,7 +46,11 @@ export class RuleEditorModal {
     ctx.font = '800 17px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('CUSTOM RULES & QR SHARE', mx + 22, my + 26);
+    ctx.fillText(
+      state.isWebTrial ? 'CUSTOM RULES & QR SHARE  (🔒 編集はDL完全版限定)' : 'CUSTOM RULES & QR SHARE',
+      mx + 22,
+      my + 26
+    );
 
     const cx = mx + mw - 46;
     const cy = my + 10;

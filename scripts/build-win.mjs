@@ -244,14 +244,18 @@ function buildSingleBundleHtml() {
 }
 
 function main() {
-  console.log('[1/4] Building TypeScript & Vite production web bundle...');
-  execSync('npm run build', { cwd: rootDir, stdio: 'inherit' });
+  console.log('[1/5] Building FULL EDITION web bundle for Windows standalone (.exe)...');
+  execSync('npm run build', {
+    cwd: rootDir,
+    stdio: 'inherit',
+    env: { ...process.env, RULER_FLICK_EDITION: 'FULL' }
+  });
 
-  console.log('[2/4] Generating inline bundle.html & procedural app.ico...');
+  console.log('[2/5] Generating inline bundle.html (FULL EDITION) & procedural app.ico...');
   buildSingleBundleHtml();
   generateAppIcon(path.join(desktopDir, 'app.ico'));
 
-  console.log('[3/4] Publishing standalone Windows x64 executable (.exe)...');
+  console.log('[3/5] Publishing standalone Windows x64 executable (.exe)...');
   fs.rmSync(publishTempDir, { recursive: true, force: true });
   fs.rmSync(winDistDir, { recursive: true, force: true });
   fs.mkdirSync(winDistDir, { recursive: true });
@@ -268,14 +272,22 @@ function main() {
   }
   fs.rmSync(publishTempDir, { recursive: true, force: true });
 
-  console.log('[4/4] Extracting OSS licenses to LICENSE.txt...');
+  console.log('[4/5] Re-building WEB_TRIAL EDITION in dist/web for browser test-play...');
+  execSync('npm run build', {
+    cwd: rootDir,
+    stdio: 'inherit',
+    env: { ...process.env, RULER_FLICK_EDITION: 'WEB_TRIAL' }
+  });
+
+  console.log('[5/5] Extracting OSS licenses to LICENSE.txt...');
   generateLicenseFile();
 
   const exePath = path.join(winDistDir, 'RulerFlick.exe');
   const sizeMb = (fs.statSync(exePath).size / (1024 * 1024)).toFixed(2);
-  console.log(`\nSUCCESS! Windows package ready at: ${winDistDir}`);
-  console.log(` -> Executable: ${exePath} (${sizeMb} MB)`);
-  console.log(` -> License:    ${path.join(winDistDir, 'LICENSE.txt')}`);
+  console.log(`\nSUCCESS! Full Windows package & Browser Trial bundle ready:`);
+  console.log(` -> Full Windows Executable: ${exePath} (${sizeMb} MB)`);
+  console.log(` -> Browser Trial Bundle:    ${webDistDir}`);
+  console.log(` -> License:                 ${path.join(winDistDir, 'LICENSE.txt')}`);
 }
 
 main();

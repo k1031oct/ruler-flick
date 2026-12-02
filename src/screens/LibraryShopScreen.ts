@@ -1,3 +1,4 @@
+import { isCatalogItemAvailableInCurrentEdition } from '../data/EditionConfig';
 import type { FiveStageStats, StationeryCategory } from '../data/StationeryCatalog';
 import type { GameBattleUiState } from '../viewmodel/GameBattleUiState';
 import { TutorialOverlay, type RegisterHitFn } from './TutorialOverlay';
@@ -58,7 +59,7 @@ export class LibraryShopScreen {
 
     // ヘッダー
     ctx.fillStyle = '#eef6ff';
-    ctx.font = '800 16.5px system-ui, sans-serif';
+    ctx.font = '800 16px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(
@@ -66,6 +67,25 @@ export class LibraryShopScreen {
       mx + 22,
       my + 24
     );
+
+    if (state.isWebTrial) {
+      const dlBtnW = 196;
+      const dlBtnX = mx + mw - dlBtnW - 54;
+      ctx.fillStyle = 'rgba(217, 119, 6, 0.92)';
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1.4;
+      roundRect(ctx, dlBtnX, my + 8, dlBtnW, 32, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 11.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('📥 全32種解放の完全版を入手', dlBtnX + dlBtnW * 0.5, my + 24.5);
+      registerHit(dlBtnX, my + 8, dlBtnW, 32, {
+        type: 'OPEN_UPGRADE_MODAL',
+        reason: '購買部の限定カオス闇文具（全32種フル解放）'
+      });
+    }
 
     // 閉じる [✕]
     const cx = mx + mw - 44;
@@ -219,27 +239,44 @@ export class LibraryShopScreen {
       const titleStr = state.shopCategory === 'SKINS' ? it.name : `Lv.${it.rank} ${it.name}`;
       ctx.fillText(titleStr.slice(0, 15), ix + 31, iy + 17.5);
 
-      // 右上 購入/装備ボタン
-      const bw = 72;
+      // 右上 購入/装備ボタン（テストプレイ版ロック対象は 🔒 DL版 ボタン）
+      const isTrialLocked = !isCatalogItemAvailableInCurrentEdition(state.shopCategory, it.id);
+      const bw = 74;
       const bh = 24;
       const bx = ix + colW - bw - 7;
       const by = iy + 6;
       const canAfford = state.playerProfile.points >= it.pricePt;
-      const label = it.equipped ? '✓装備中' : it.owned ? '装備' : `${it.pricePt}PT`;
+      const label = isTrialLocked
+        ? '🔒 DL版'
+        : it.equipped
+          ? '✓装備中'
+          : it.owned
+            ? '装備'
+            : `${it.pricePt}PT`;
 
-      ctx.fillStyle = it.equipped
-        ? 'rgba(42, 138, 198, 0.95)'
-        : it.owned
-          ? 'rgba(36, 72, 108, 0.92)'
-          : canAfford
-            ? 'rgba(176, 122, 18, 0.95)'
-            : 'rgba(38, 44, 54, 0.82)';
-      ctx.strokeStyle = it.equipped ? '#88e2ff' : it.owned ? '#58c4ff' : canAfford ? '#ffe066' : 'rgba(255,255,255,0.15)';
+      ctx.fillStyle = isTrialLocked
+        ? 'rgba(120, 74, 14, 0.92)'
+        : it.equipped
+          ? 'rgba(42, 138, 198, 0.95)'
+          : it.owned
+            ? 'rgba(36, 72, 108, 0.92)'
+            : canAfford
+              ? 'rgba(176, 122, 18, 0.95)'
+              : 'rgba(38, 44, 54, 0.82)';
+      ctx.strokeStyle = isTrialLocked
+        ? '#fbbf24'
+        : it.equipped
+          ? '#88e2ff'
+          : it.owned
+            ? '#58c4ff'
+            : canAfford
+              ? '#ffe066'
+              : 'rgba(255,255,255,0.15)';
       roundRect(ctx, bx, by, bw, bh, 6);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = !it.owned && !canAfford ? 'rgba(180,190,205,0.5)' : '#ffffff';
+      ctx.fillStyle = isTrialLocked ? '#fef08a' : !it.owned && !canAfford ? 'rgba(180,190,205,0.5)' : '#ffffff';
       ctx.font = '700 10.5px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(label, bx + bw * 0.5, by + bh * 0.5 + 0.5);

@@ -6,6 +6,7 @@ import { HomeScreen } from '../screens/HomeScreen';
 import { LibraryShopScreen } from '../screens/LibraryShopScreen';
 import { RuleEditorModal } from '../screens/RuleEditorModal';
 import { TutorialOverlay } from '../screens/TutorialOverlay';
+import { UpgradeModal } from '../screens/UpgradeModal';
 import type {
   GameBattleUiState,
   ObstacleRenderState,
@@ -57,6 +58,7 @@ export class Renderer implements ViewportCoordinateMapper {
   private readonly libraryShopScreen = new LibraryShopScreen();
   private readonly ruleEditorModal = new RuleEditorModal();
   private readonly tutorialOverlay = new TutorialOverlay();
+  private readonly upgradeModal = new UpgradeModal();
   private readonly researchOverlay = new ResearchOverlay();
 
   public constructor(
@@ -272,6 +274,15 @@ export class Renderer implements ViewportCoordinateMapper {
       this.libraryShopScreen.drawModal(ctx, state, this.viewportW, this.viewportH, this.registerUiRegion);
     } else if (state.activeModal === 'RULE_EDITOR') {
       this.ruleEditorModal.drawModal(ctx, state, this.viewportW, this.viewportH, this.registerUiRegion);
+    } else if (state.activeModal === 'UPGRADE_DL') {
+      this.upgradeModal.drawModal(
+        ctx,
+        state,
+        this.viewportW,
+        this.viewportH,
+        this.animClock,
+        this.registerUiRegion
+      );
     } else if (state.activeModal === 'RESEARCH') {
       this.researchOverlay.drawControlsHud(ctx, state, this.viewportW, this.viewportH, this.registerUiRegion);
     }
@@ -1722,22 +1733,56 @@ export class Renderer implements ViewportCoordinateMapper {
       this.drawActionBtn(ctx, rx + 168, row1Y, 132, 38, '🔗 URL共有', false, '#ffd166', {
         type: 'SHARE_REPLAY_URL'
       });
-      this.drawActionBtn(ctx, rx + 312, row1Y, 132, 38, '🎬 GIF保存', false, '#ff9248', {
-        type: 'EXPORT_BEST_GIF'
-      });
-
-      const canNext = !state.isVersusMode && !state.isBattleRoyale && isWin && state.stageIndex < 25;
       this.drawActionBtn(
         ctx,
-        rx + 114,
-        ry + 178,
-        240,
-        40,
-        canNext ? '▶ 次の休み時間へ' : state.isBattleRoyale ? '👑 もう一度乱戦' : '↻ 泣きのもう一回',
-        true,
-        '#62f0b5',
-        { type: 'REMATCH_OR_NEXT', nextStage: canNext }
+        rx + 312,
+        row1Y,
+        132,
+        38,
+        state.isWebTrial ? '🔒 GIF保存' : '🎬 GIF保存',
+        false,
+        '#ff9248',
+        {
+          type: 'EXPORT_BEST_GIF'
+        }
       );
+
+      const isTrialFinalClear =
+        state.isWebTrial && !state.isVersusMode && !state.isBattleRoyale && isWin && state.stageIndex >= state.trialMaxStage;
+
+      if (isTrialFinalClear) {
+        this.drawActionBtn(
+          ctx,
+          rx + 24,
+          ry + 178,
+          292,
+          40,
+          '📥 体験版制覇！完全版(全25話)を入手',
+          true,
+          '#fbbf24',
+          {
+            type: 'OPEN_UPGRADE_MODAL',
+            reason: '第6話以降の全25ステージ＆全32種カオス文具'
+          }
+        );
+        this.drawActionBtn(ctx, rx + 328, ry + 178, 116, 40, '↻ 再戦', false, '#62f0b5', {
+          type: 'REMATCH_OR_NEXT',
+          nextStage: false
+        });
+      } else {
+        const canNext = !state.isVersusMode && !state.isBattleRoyale && isWin && state.stageIndex < 25;
+        this.drawActionBtn(
+          ctx,
+          rx + 114,
+          ry + 178,
+          240,
+          40,
+          canNext ? '▶ 次の休み時間へ' : state.isBattleRoyale ? '👑 もう一度乱戦' : '↻ 泣きのもう一回',
+          true,
+          '#62f0b5',
+          { type: 'REMATCH_OR_NEXT', nextStage: canNext }
+        );
+      }
     }
   }
 

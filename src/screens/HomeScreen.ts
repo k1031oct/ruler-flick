@@ -28,10 +28,11 @@ export class HomeScreen {
     ctx.save();
 
     // 左上：タイトルロゴバッジ
+    const logoW = state.isWebTrial ? 236 : 210;
     ctx.fillStyle = 'rgba(14, 20, 30, 0.88)';
     ctx.strokeStyle = 'rgba(92, 200, 255, 0.48)';
     ctx.lineWidth = 1.6;
-    roundRect(ctx, 18, 14, 210, 44, 13);
+    roundRect(ctx, 18, 14, logoW, 44, 13);
     ctx.fill();
     ctx.stroke();
 
@@ -39,10 +40,34 @@ export class HomeScreen {
     ctx.font = '900 18px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('RULER FLICK', 34, 36);
-    ctx.fillStyle = '#ff9248';
+    ctx.fillText('RULER FLICK', 32, 36);
+    ctx.fillStyle = state.isWebTrial ? '#fbbf24' : '#ff9248';
     ctx.font = '800 11px system-ui, sans-serif';
-    ctx.fillText('V2.5', 176, 36);
+    ctx.fillText(state.isWebTrial ? 'TRIAL V2.5' : 'V2.5', 166, 36);
+
+    // テストプレイ版専用：上部常設「📥 完全版を入手」ゴールド導線ボタン
+    if (state.isWebTrial) {
+      const dlX = 264;
+      const dlW = 166;
+      const g = ctx.createLinearGradient(dlX, 14, dlX + dlW, 58);
+      g.addColorStop(0, 'rgba(217, 119, 6, 0.95)');
+      g.addColorStop(1, 'rgba(245, 158, 11, 0.95)');
+      ctx.fillStyle = g;
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1.8;
+      roundRect(ctx, dlX, 14, dlW, 44, 13);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 12.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('📥 完全版を入手 (DL)', dlX + dlW * 0.5, 36.5);
+      registerHit(dlX, 14, dlW, 44, {
+        type: 'OPEN_UPGRADE_MODAL',
+        reason: '全25ステージ・4体乱戦・全32種闇文具フル解放'
+      });
+    }
 
     // 右上：所持 PT ＆ 装備ランクバッジ ＋ [⛶] 全画面 ＋ [?] 図解 ＋ [♪] ミュート
     const rankText = `Rank.${state.playerRank}  ★ ${state.playerProfile.points.toLocaleString()} PT`;
@@ -88,11 +113,11 @@ export class HomeScreen {
       accent: string;
       action: Parameters<RegisterHitFn>[4];
     }> = [
-      { icon: '⚔', label: 'SOLO 25', accent: '#58c4ff', action: { type: 'NAVIGATE', route: 'SOLO_SELECT' } },
-      { icon: '👑', label: '4体乱戦', accent: '#e879f9', action: { type: 'START_ROYAL' } },
+      { icon: '⚔', label: state.isWebTrial ? 'SOLO (体験5話)' : 'SOLO 25', accent: '#58c4ff', action: { type: 'NAVIGATE', route: 'SOLO_SELECT' } },
+      { icon: '👑', label: state.isWebTrial ? '4体乱戦 🔒' : '4体乱戦', accent: '#e879f9', action: { type: 'START_ROYAL' } },
       { icon: '⚡', label: '2P VERSUS', accent: '#ff9248', action: { type: 'NAVIGATE', route: 'VERSUS_LOBBY' } },
       { icon: '📐', label: '文具購買部', accent: '#62f0b5', action: { type: 'OPEN_MODAL', modal: 'LIBRARY_SHOP' } },
-      { icon: '⚙', label: 'RULES', accent: '#ffd166', action: { type: 'OPEN_MODAL', modal: 'RULE_EDITOR' } }
+      { icon: '⚙', label: state.isWebTrial ? 'RULES 🔒' : 'RULES', accent: '#ffd166', action: { type: 'OPEN_MODAL', modal: 'RULE_EDITOR' } }
     ];
 
     navItems.forEach((nav, idx) => {
@@ -136,7 +161,13 @@ export class HomeScreen {
     registerHit(0, 0, vw, vh, 'BLOCKED');
 
     // 上部バー
-    this.drawSubScreenHeader(ctx, vw, 'SOLO 25 STAGES', registerHit);
+    this.drawSubScreenHeader(
+      ctx,
+      vw,
+      state.isWebTrial ? 'SOLO STAGES  (体験版: 1〜5話まで / 6〜25話はDL完全版)' : 'SOLO 25 STAGES',
+      registerHit,
+      state.isWebTrial
+    );
 
     const padX = Math.max(20, (vw - 960) * 0.5);
     const gridW = vw - padX * 2;
@@ -157,13 +188,24 @@ export class HomeScreen {
       const sx = padX + col * (cw + gapX);
       const sy = topY + row * (ch + gapY);
 
-      const unlocked = st.stageNumber <= state.playerProfile.unlockedStage;
+      const isTrialLocked = state.isWebTrial && st.stageNumber > state.trialMaxStage;
+      const unlocked = !isTrialLocked && st.stageNumber <= state.playerProfile.unlockedStage;
       const cleared = state.playerProfile.clearedStages.includes(st.stageNumber);
       const npc = getNpc(st.npcId);
       const accent = envColors[st.envIndex] ?? '#58c4ff';
 
-      ctx.fillStyle = unlocked ? 'rgba(20, 29, 44, 0.95)' : 'rgba(14, 18, 26, 0.72)';
-      ctx.strokeStyle = !unlocked ? 'rgba(255,255,255,0.08)' : cleared ? '#52e5a8' : accent;
+      ctx.fillStyle = isTrialLocked
+        ? 'rgba(26, 22, 18, 0.84)'
+        : unlocked
+          ? 'rgba(20, 29, 44, 0.95)'
+          : 'rgba(14, 18, 26, 0.72)';
+      ctx.strokeStyle = isTrialLocked
+        ? 'rgba(251, 191, 36, 0.38)'
+        : !unlocked
+          ? 'rgba(255,255,255,0.08)'
+          : cleared
+            ? '#52e5a8'
+            : accent;
       ctx.lineWidth = cleared ? 2 : 1.3;
       roundRect(ctx, sx, sy, cw, ch, 11);
       ctx.fill();
@@ -173,14 +215,19 @@ export class HomeScreen {
       this.drawNpcMiniAvatar(ctx, sx + 22, sy + ch * 0.5, 13, npc.avatar, unlocked);
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = unlocked ? '#eef6ff' : 'rgba(160,175,195,0.4)';
+      ctx.fillStyle = isTrialLocked ? '#fcd34d' : unlocked ? '#eef6ff' : 'rgba(160,175,195,0.4)';
       ctx.font = '800 12px system-ui, sans-serif';
-      const shortTitle = st.title.length > 9 ? `${st.title.slice(0, 9)}…` : st.title;
-      ctx.fillText(`${st.stageNumber}.${shortTitle}${cleared ? '✓' : !unlocked ? '🔒' : ''}`, sx + 40, sy + ch * 0.34);
+      const shortTitle = st.title.length > 8 ? `${st.title.slice(0, 8)}…` : st.title;
+      const suffix = isTrialLocked ? '' : cleared ? '✓' : !unlocked ? '🔒' : '';
+      ctx.fillText(`${st.stageNumber}.${shortTitle}${suffix}`, sx + 40, sy + ch * 0.34);
 
-      ctx.fillStyle = unlocked ? accent : 'rgba(160,175,195,0.3)';
+      ctx.fillStyle = isTrialLocked ? 'rgba(251, 191, 36, 0.85)' : unlocked ? accent : 'rgba(160,175,195,0.3)';
       ctx.font = '600 10.5px system-ui, sans-serif';
-      ctx.fillText(`Lv.${npc.level} ${npc.name.slice(0, 8)}`, sx + 40, sy + ch * 0.70);
+      ctx.fillText(
+        isTrialLocked ? '🔒 DL完全版で解放' : `Lv.${npc.level} ${npc.name.slice(0, 8)}`,
+        sx + 40,
+        sy + ch * 0.70
+      );
 
       registerHit(sx, sy, cw, ch, { type: 'SELECT_SOLO_STAGE', stageNumber: st.stageNumber });
     });
@@ -203,7 +250,7 @@ export class HomeScreen {
     ctx.fillRect(0, 0, vw, vh);
     registerHit(0, 0, vw, vh, 'BLOCKED');
 
-    this.drawSubScreenHeader(ctx, vw, '2P VERSUS MODE', registerHit);
+    this.drawSubScreenHeader(ctx, vw, '2P VERSUS MODE', registerHit, state.isWebTrial);
 
     const boxW = Math.min(860, vw - 40);
     const startX = (vw - boxW) * 0.5;
@@ -253,11 +300,15 @@ export class HomeScreen {
     ctx.fillStyle = '#ff9248';
     ctx.font = '800 16px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('📡 P2P 通信対戦', p3X + cardW * 0.5, cardY + 30);
+    ctx.fillText(state.isWebTrial ? '📡 P2P 通信対戦 🔒' : '📡 P2P 通信対戦', p3X + cardW * 0.5, cardY + 30);
 
-    ctx.fillStyle = '#c8daef';
+    ctx.fillStyle = state.isWebTrial ? '#fcd34d' : '#c8daef';
     ctx.font = '12px system-ui, sans-serif';
-    ctx.fillText(`状態: ${state.p2pStatus} (PIN: ${state.p2pRoomPin})`, p3X + cardW * 0.5, cardY + 54);
+    ctx.fillText(
+      state.isWebTrial ? 'ダウンロード完全版でオンライン対戦解放' : `状態: ${state.p2pStatus} (PIN: ${state.p2pRoomPin})`,
+      p3X + cardW * 0.5,
+      cardY + 54
+    );
 
     // QRコード描画（ルームPINまたはシグナリングコード）
     const qrMatrix = buildVisualQrMatrix(state.p2pSignalToken || `PIN:${state.p2pRoomPin}`);
@@ -355,22 +406,29 @@ export class HomeScreen {
     ctx: CanvasRenderingContext2D,
     vw: number,
     title: string,
-    registerHit: RegisterHitFn
+    registerHit: RegisterHitFn,
+    isWebTrial = false
   ): void {
     this.drawSmallBtn(ctx, 20, 16, 98, 40, '← HOME', '#58c4ff', registerHit, {
       type: 'NAVIGATE',
       route: 'HOME'
     });
+    if (isWebTrial) {
+      this.drawSmallBtn(ctx, vw - 284, 16, 142, 40, '📥 完全版を入手', '#fbbf24', registerHit, {
+        type: 'OPEN_UPGRADE_MODAL',
+        reason: '全25ステージ・4体乱戦・全32種闇文具フル解放'
+      });
+    }
     this.drawSmallBtn(ctx, vw - 134, 16, 114, 40, '⚙ RULES', '#ffd166', registerHit, {
       type: 'OPEN_MODAL',
       modal: 'RULE_EDITOR'
     });
 
     ctx.fillStyle = '#f0f6ff';
-    ctx.font = '800 18px system-ui, sans-serif';
+    ctx.font = '800 16px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, vw * 0.5, 36);
+    ctx.fillText(title, vw * 0.5 - (isWebTrial ? 30 : 0), 36);
   }
 
   public drawNpcMiniAvatar(

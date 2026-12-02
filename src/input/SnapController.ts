@@ -9,6 +9,8 @@ import type { ActiveModal, ScreenRoute, TutorialTab } from '../viewmodel/GameBat
 export type UiActionPayload =
   | { readonly type: 'NAVIGATE'; readonly route: ScreenRoute }
   | { readonly type: 'OPEN_MODAL'; readonly modal: ActiveModal }
+  | { readonly type: 'OPEN_UPGRADE_MODAL'; readonly reason: string }
+  | { readonly type: 'OPEN_DOWNLOAD_URL' }
   | { readonly type: 'CLOSE_MODAL' }
   | { readonly type: 'TOGGLE_MUTE' }
   | { readonly type: 'TOGGLE_FULLSCREEN' }

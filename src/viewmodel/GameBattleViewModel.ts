@@ -6,6 +6,13 @@ import { SoundEngine } from '../core/SoundEngine';
 import { isPointInConvexPolygon, SpatialPacketGrid } from '../core/SpatialPacketGrid';
 import type { NpcCharacterDef } from '../data/CharacterCatalog';
 import {
+  DOWNLOAD_EDITION_URL,
+  isCatalogItemAvailableInCurrentEdition,
+  isSoloStageAvailableInCurrentEdition,
+  isWebTrialEdition,
+  TRIAL_MAX_SOLO_STAGE
+} from '../data/EditionConfig';
+import {
   OWNER_ACCENT,
   type Loadout,
   type RulerSpec,
@@ -57,6 +64,7 @@ interface MutableEffect {
 export class GameBattleViewModel {
   private route: ScreenRoute = 'HOME';
   private activeModal: ActiveModal = 'NONE';
+  private upgradePromptContext = '';
   private tutorialTab: TutorialTab = 'CONTROLS';
   private shopCategory: StationeryCategory = 'RULERS';
   private ruleEditTarget: 'SOLO' | 'VERSUS' = 'SOLO';
@@ -498,6 +506,18 @@ export class GameBattleViewModel {
         break;
       }
 
+      case 'OPEN_UPGRADE_MODAL': {
+        this.soundEngine.playUiClick();
+        this.openUpgradeModal(action.reason);
+        break;
+      }
+
+      case 'OPEN_DOWNLOAD_URL': {
+        this.soundEngine.playPurchase();
+        this.openExternalDownloadPage();
+        break;
+      }
+
       case 'CLOSE_MODAL': {
         if (this.activeModal === 'TUTORIAL') {
           this.progressRepo.markTutorialSeen();
@@ -542,6 +562,12 @@ export class GameBattleViewModel {
       }
 
       case 'SELECT_SOLO_STAGE': {
+        if (!isSoloStageAvailableInCurrentEdition(action.stageNumber)) {
+          this.soundEngine.playUiClick();
+          const stTitle = this.stageRepo.getStageConfig(action.stageNumber).title;
+          this.openUpgradeModal(`第${action.stageNumber}話「${stTitle}」（全25ステージ）`);
+          break;
+        }
         if (action.stageNumber <= this.progressRepo.getProfile().unlockedStage) {
           this.soundEngine.playUiClick();
           this.startSoloBattle(action.stageNumber);
@@ -558,12 +584,22 @@ export class GameBattleViewModel {
       }
 
       case 'START_ROYAL': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('👑 4体同時サバイバル乱戦（バトルロイヤル）');
+          break;
+        }
         this.soundEngine.playUiClick();
         this.startRoyalBattle();
         break;
       }
 
       case 'P2P_CREATE_ROOM': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('📡 P2P オンライン通信対戦');
+          break;
+        }
         this.soundEngine.playUiClick();
         void this.p2pConnector.createRoom().then((pin) => {
           this.showToast(`4桁ルーム作成完了: PIN [${pin}]`);
@@ -572,6 +608,11 @@ export class GameBattleViewModel {
       }
 
       case 'P2P_JOIN_PIN_PROMPT': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('📡 P2P オンライン通信対戦');
+          break;
+        }
         const pin = typeof window !== 'undefined' && window.prompt ? window.prompt('4桁の合言葉PINを入力:', '') : null;
         if (pin && pin.trim()) {
           this.p2pConnector.joinByPin(pin.trim());
@@ -646,6 +687,11 @@ export class GameBattleViewModel {
       }
 
       case 'TOGGLE_RULE_BOOL': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
         this.ruleRepo.updateRules(this.ruleEditTarget, { [action.key]: !cur[action.key] });
         this.soundEngine.playUiClick();
@@ -653,6 +699,11 @@ export class GameBattleViewModel {
       }
 
       case 'CYCLE_RULE_ROUNDS': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
         const next = cur.roundsToWin === 1 ? 2 : cur.roundsToWin === 2 ? 3 : 1;
         this.ruleRepo.updateRules(this.ruleEditTarget, { roundsToWin: next });
@@ -661,6 +712,11 @@ export class GameBattleViewModel {
       }
 
       case 'CYCLE_RULE_TIMER': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
         const order: Array<0 | 10 | 20 | 30> = [0, 10, 20, 30];
         const next = order[(order.indexOf(cur.turnTimeLimitSec) + 1) % order.length];
@@ -670,6 +726,11 @@ export class GameBattleViewModel {
       }
 
       case 'TOGGLE_RULE_FALL': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
         this.ruleRepo.updateRules(this.ruleEditTarget, {
           fallCriterion: cur.fallCriterion === 'COM' ? 'EDGE_TOUCH' : 'COM'
@@ -679,6 +740,11 @@ export class GameBattleViewModel {
       }
 
       case 'CYCLE_RULE_MULT': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget);
         const order: Array<0.5 | 1.0 | 2.0> = [0.5, 1.0, 2.0];
         const next = order[(order.indexOf(cur.pointMultiplier) + 1) % order.length];
@@ -688,6 +754,11 @@ export class GameBattleViewModel {
       }
 
       case 'APPLY_RULE_PRESET': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         this.ruleRepo.applyPreset(this.ruleEditTarget, action.presetId);
         this.soundEngine.playUiClick();
         this.showToast('プリセットを適用しました');
@@ -695,6 +766,11 @@ export class GameBattleViewModel {
       }
 
       case 'SAVE_RULE_PRESET': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('⚙ カスタムルール自由編集＆QR共有');
+          break;
+        }
         const n = this.ruleRepo.getState().presets.length + 1;
         this.ruleRepo.saveAsPreset(this.ruleEditTarget, `マイルール#${n}`);
         this.soundEngine.playPurchase();
@@ -773,6 +849,11 @@ export class GameBattleViewModel {
       }
 
       case 'EXPORT_BEST_GIF': {
+        if (isWebTrialEdition()) {
+          this.soundEngine.playUiClick();
+          this.openUpgradeModal('🎬 ベストショット GIF 保存');
+          break;
+        }
         this.gifExporting = true;
         const ok = this.gifExporter?.exportBestShotGif() ?? false;
         this.gifExporting = false;
@@ -792,7 +873,12 @@ export class GameBattleViewModel {
         } else if (this.isVersusMode) {
           this.startVersusBattle(this.versusManager.subMode);
         } else if (action.nextStage) {
-          this.startSoloBattle(this.currentStageNumber + 1);
+          const nextNum = this.currentStageNumber + 1;
+          if (!isSoloStageAvailableInCurrentEdition(nextNum)) {
+            this.openUpgradeModal('第6話以降の全25ステージ＆全32種カオス文具');
+            break;
+          }
+          this.startSoloBattle(nextNum);
         } else {
           this.startSoloBattle(this.currentStageNumber);
         }
@@ -802,6 +888,17 @@ export class GameBattleViewModel {
   }
 
   private handleShopTransaction(category: StationeryCategory, itemId: string): void {
+    if (!isCatalogItemAvailableInCurrentEdition(category, itemId)) {
+      this.soundEngine.playUiClick();
+      let itemName = itemId;
+      if (category === 'RULERS') itemName = this.rulerRepo.getRulerSpec(itemId as never).name;
+      else if (category === 'SKINS') itemName = this.rulerRepo.getSkin(itemId as never).name;
+      else if (category === 'PENCILS') itemName = this.rulerRepo.getPencilSpec(itemId as never).name;
+      else itemName = this.rulerRepo.getCapSpec(itemId as never).name;
+      this.openUpgradeModal(`限定文具「${itemName}」の購入・装備`);
+      return;
+    }
+
     let price = 0;
     if (category === 'RULERS') price = this.rulerRepo.getRulerSpec(itemId as never).pricePt;
     else if (category === 'SKINS') price = this.rulerRepo.getSkin(itemId as never).pricePt;
@@ -1679,6 +1776,23 @@ export class GameBattleViewModel {
     return [];
   }
 
+  private openUpgradeModal(reason: string): void {
+    this.upgradePromptContext = reason;
+    this.activeModal = 'UPGRADE_DL';
+  }
+
+  private openExternalDownloadPage(): void {
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      const opened = window.open(DOWNLOAD_EDITION_URL, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        this.copyToClipboard(DOWNLOAD_EDITION_URL);
+        this.showToast('ストアURLをコピーしました！ページ下部のDownload欄をご覧ください');
+      } else {
+        this.showToast('itch.io ダウンロードページを開きました！');
+      }
+    }
+  }
+
   private showToast(text: string): void {
     this.statusToast = { text, ageSec: 0 };
   }
@@ -1839,6 +1953,9 @@ export class GameBattleViewModel {
     const aliveOwners = this.physicsWorld.rulers.filter((r) => !r.isFallen).map((r) => r.owner);
 
     return {
+      isWebTrial: isWebTrialEdition(),
+      trialMaxStage: TRIAL_MAX_SOLO_STAGE,
+      upgradePromptContext: this.upgradePromptContext,
       route: this.route,
       isReplayPlayback: this.isReplayPlayback,
       activeModal: this.activeModal,

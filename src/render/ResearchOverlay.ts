@@ -256,9 +256,15 @@ export class ResearchOverlay {
     addBtn(104, res.shareUrlCopiedFlashSec > 0 ? '✓ URLコピー済' : '🔗 URL共有', true, '#ffd166', {
       type: 'SHARE_REPLAY_URL'
     });
-    addBtn(98, res.gifExporting ? '生成中...' : '🎬 GIF保存', true, '#ff9248', {
-      type: 'EXPORT_BEST_GIF'
-    });
+    addBtn(
+      98,
+      res.gifExporting ? '生成中...' : state.isWebTrial ? '🔒 GIF保存' : '🎬 GIF保存',
+      true,
+      '#ff9248',
+      {
+        type: 'EXPORT_BEST_GIF'
+      }
+    );
     addBtn(68, '✕ 戻る', false, '#ff7575', { type: 'CLOSE_MODAL' });
 
     ctx.restore();
