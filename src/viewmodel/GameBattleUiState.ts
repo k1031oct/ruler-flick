@@ -60,6 +60,8 @@ export interface RulerRenderState {
     readonly isNegativeSnap: boolean;
     readonly wetRatio: number;
     readonly thermalLift: number;
+    readonly staticRatio: number;
+    readonly powderRatio: number;
   };
   readonly speed: number;
   readonly fallAnimProgress: number;
@@ -73,7 +75,14 @@ export interface ObstacleRenderState {
   readonly yaw: number;
 }
 
-export type VisualEffectKind = 'air_trail' | 'snap_ring' | 'wet_splash' | 'hit_spark';
+export type VisualEffectKind =
+  | 'air_trail'
+  | 'snap_ring'
+  | 'wet_splash'
+  | 'hit_spark'
+  | 'electro_zap'
+  | 'powder_puff'
+  | 'needle_scratch';
 
 export interface VisualEffectItem {
   readonly id: number;
@@ -102,15 +111,16 @@ export interface PencilCursorRenderState {
 }
 
 /**
- * フローティング解説カード（スペック5段階バー＋特性アイコン）
+ * フローティング解説カード（スペック5段階バー＋特性アイコン＋ブラックジョーク解説）
  */
 export interface FloatingCalloutItem {
   readonly id: string;
   readonly title: string;
-  readonly iconKind: 'ruler' | 'shield' | 'roll' | 'wet' | 'boost' | 'ramp' | 'thermal' | 'scratch' | 'chem';
+  readonly iconKind: 'ruler' | 'shield' | 'roll' | 'wet' | 'boost' | 'ramp' | 'thermal' | 'scratch' | 'chem' | 'powder';
   readonly accentColor: string;
   readonly targetWorld: Vec2;
   readonly stats5: FiveStageStats | null;
+  readonly jokeDesc?: string;
 }
 
 export interface ResearchModeState {
@@ -165,6 +175,10 @@ export interface GameBattleUiState {
   readonly draftState: DraftSetupSnapshot;
 
   readonly isVersusMode: boolean;
+  readonly isBattleRoyale: boolean;
+  readonly aliveOwners: ReadonlyArray<Owner>;
+  readonly royalPlacement: number | null;
+  readonly resultQuip: string;
   readonly versusSubMode: VersusSubMode;
   readonly boardRotationRad: number;
   readonly p1RoundWins: number;

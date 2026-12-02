@@ -40,9 +40,9 @@ export class HomeScreen {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText('RULER FLICK', 34, 36);
-    ctx.fillStyle = '#58c4ff';
-    ctx.font = '700 11px system-ui, sans-serif';
-    ctx.fillText('V2.0', 176, 36);
+    ctx.fillStyle = '#ff9248';
+    ctx.font = '800 11px system-ui, sans-serif';
+    ctx.fillText('V2.5', 176, 36);
 
     // 右上：所持 PT ＆ 装備ランクバッジ ＋ [?] 図解 ＋ ミュート
     const rankText = `Rank.${state.playerRank}  ★ ${state.playerProfile.points.toLocaleString()} PT`;
@@ -68,10 +68,10 @@ export class HomeScreen {
     this.drawCircleIconBtn(ctx, muteX, 14, 42, state.isMuted ? '#ff7070' : '#9ee0ff', state.isMuted ? '✕' : '♪');
     registerHit(muteX, 14, 42, 42, { type: 'TOGGLE_MUTE' });
 
-    // 下部：4大メイン導線アイコンボタン (SOLO / VERSUS / LIBRARY & SHOP / RULES)
-    const btnCount = 4;
-    const gap = 14;
-    const totalW = Math.min(760, vw - 36);
+    // 下部：5大メイン導線アイコンボタン (SOLO / 4P ROYAL / 2P VERSUS / SHOP & SKIN / RULES)
+    const btnCount = 5;
+    const gap = 12;
+    const totalW = Math.min(860, vw - 32);
     const btnW = (totalW - gap * (btnCount - 1)) / btnCount;
     const btnH = 64;
     const startX = (vw - totalW) * 0.5;
@@ -83,9 +83,10 @@ export class HomeScreen {
       accent: string;
       action: Parameters<RegisterHitFn>[4];
     }> = [
-      { icon: '⚔', label: 'SOLO', accent: '#58c4ff', action: { type: 'NAVIGATE', route: 'SOLO_SELECT' } },
+      { icon: '⚔', label: 'SOLO 25', accent: '#58c4ff', action: { type: 'NAVIGATE', route: 'SOLO_SELECT' } },
+      { icon: '👑', label: '4体乱戦', accent: '#e879f9', action: { type: 'START_ROYAL' } },
       { icon: '⚡', label: '2P VERSUS', accent: '#ff9248', action: { type: 'NAVIGATE', route: 'VERSUS_LOBBY' } },
-      { icon: '📐', label: 'SHOP / SKIN', accent: '#62f0b5', action: { type: 'OPEN_MODAL', modal: 'LIBRARY_SHOP' } },
+      { icon: '📐', label: '文具購買部', accent: '#62f0b5', action: { type: 'OPEN_MODAL', modal: 'LIBRARY_SHOP' } },
       { icon: '⚙', label: 'RULES', accent: '#ffd166', action: { type: 'OPEN_MODAL', modal: 'RULE_EDITOR' } }
     ];
 
@@ -168,12 +169,13 @@ export class HomeScreen {
 
       ctx.textAlign = 'left';
       ctx.fillStyle = unlocked ? '#eef6ff' : 'rgba(160,175,195,0.4)';
-      ctx.font = '800 13px system-ui, sans-serif';
-      ctx.fillText(`S-${st.stageNumber}${cleared ? ' ✓' : !unlocked ? ' 🔒' : ''}`, sx + 42, sy + ch * 0.34);
+      ctx.font = '800 12px system-ui, sans-serif';
+      const shortTitle = st.title.length > 9 ? `${st.title.slice(0, 9)}…` : st.title;
+      ctx.fillText(`${st.stageNumber}.${shortTitle}${cleared ? '✓' : !unlocked ? '🔒' : ''}`, sx + 40, sy + ch * 0.34);
 
       ctx.fillStyle = unlocked ? accent : 'rgba(160,175,195,0.3)';
-      ctx.font = '600 11px system-ui, sans-serif';
-      ctx.fillText(`Lv.${npc.level} ${npc.name.slice(0, 7)}`, sx + 42, sy + ch * 0.68);
+      ctx.font = '600 10.5px system-ui, sans-serif';
+      ctx.fillText(`Lv.${npc.level} ${npc.name.slice(0, 8)}`, sx + 40, sy + ch * 0.70);
 
       registerHit(sx, sy, cw, ch, { type: 'SELECT_SOLO_STAGE', stageNumber: st.stageNumber });
     });

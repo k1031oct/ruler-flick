@@ -25,10 +25,10 @@
 | `   └─ GameBattleUiState` | `src/viewmodel/GameBattleUiState.ts` | 全スクリーン・オーバーレイが参照する単一イミュータブル状態ツリー |
 | `└─ Domain / Mode / Network Layer` | — | 決定論的3D物理・空間パケット・ドラフト配置・2P対戦・リプレイ演算 |
 | `   └─ PRNG` | `src/core/PRNG.ts` | Mulberry32 シード付き決定論的疑似乱数生成器（Windows/Android/リプレイ完全一致保証） |
-| `   └─ SpatialPacketGrid` | `src/core/SpatialPacketGrid.ts` | 正圧滑走・負圧急停止・結露吸着・陽だまりサーマル・下敷きブースト床・薬品スポット積分（個別ON/OFFルール対応） |
-| `   └─ PhysicsWorld` | `src/core/PhysicsWorld.ts` | 固定 `dt = 1/60s` 決定論的3D薄板剛体 ＋ 反った古定規スピン ＋ ドラフト配置オブジェクト物理（丸鉛筆・三角クリップ等） |
-| `   └─ SetupPhaseManager` | `src/modes/SetupPhaseManager.ts` | 環境連動ランダム3〜4候補抽選 → 1個限定ピック＆自陣配置・角度調整ロジック |
-| `   └─ VersusManager` | `src/modes/VersusManager.ts` | 1台対面2P（ターン毎180度自動反転 Face-to-Face）/ PCホットシート / P2P通信対戦の進行管理 |
+| `   └─ SpatialPacketGrid` | `src/core/SpatialPacketGrid.ts` | 微細パケット場 $p(x, y)$ 管理：従来の4現象に加え **⑤静電気帯電＆放電 ⑥マグナス効果カーブ ⑦チョーク/きな粉スリップ層 ⑧日向熱膨張反り** を統合 |
+| `   └─ PhysicsWorld` | `src/core/PhysicsWorld.ts` | 3D薄板剛体・**両面傾斜（ダブルテーパー）潜り込み**・消しゴム軽量化・**乗り上げ時10フレーム即時静止判定＆1.5秒ハードタイムアウト** |
+| `   └─ SetupPhaseManager` | `src/modes/SetupPhaseManager.ts` | 環境連動ランダム4候補抽選 → 1個限定ピック＆自陣配置・角度調整ロジック |
+| `   └─ VersusManager` | `src/modes/VersusManager.ts` | 1v1・**4体混戦バトルロイヤル (`P1..P4`)**・対面180度反転・PCホットシート進行管理 |
 | `   └─ P2PConnector` | `src/network/P2PConnector.ts` | WebRTC DataChannel による4桁合言葉/QR接続 ＆ ドラフト配置・発射ベクトル決定論的同期 |
 | `   └─ ReplayEngine` | `src/core/ReplayEngine.ts` | 環境シード・装備・ドラフト配置・全ターン発射ベクトルの記録・決定論的スナップショット再生・`?replay=` Base64 URL変換 |
 | `   └─ EconomyCalculator` | `src/state/EconomyCalculator.ts` | レベル差 $\Delta L$ と係数 $\alpha$ に基づく偏差ポイント計算（勝利報酬・敗北ペナルティ） |

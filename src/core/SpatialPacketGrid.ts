@@ -1,7 +1,6 @@
 import type { RulerSpec, Vec3 } from '../data/StationeryCatalog';
 import type { StageConfig } from '../data/StageData';
 
-/** カスタムルールによる空間ギミック個別スイッチ */
 export interface PacketRuleFlags {
   readonly condensationEnabled: boolean;
   readonly snapDownEnabled: boolean;
@@ -22,6 +21,8 @@ export interface RulerPacketIntegrationResult {
   readonly negativeSnapRatio: number;
   readonly wetRatio: number;
   readonly thermalLiftRatio: number;
+  readonly powderRatio: number;
+  readonly staticGain: number;
 }
 
 export const EMPTY_PACKET_RESULT: RulerPacketIntegrationResult = {
@@ -31,7 +32,9 @@ export const EMPTY_PACKET_RESULT: RulerPacketIntegrationResult = {
   airRatio: 0,
   negativeSnapRatio: 0,
   wetRatio: 0,
-  thermalLiftRatio: 0
+  thermalLiftRatio: 0,
+  powderRatio: 0,
+  staticGain: 0
 };
 
 export interface ObstacleShadowSource {
@@ -50,6 +53,8 @@ export interface PacketSample {
   readonly windY: number;
   readonly boost: boolean;
   readonly chem: boolean;
+  readonly powder: 0 | 1 | 2; // 0: none, 1: kinako, 2: chalk
+  readonly staticField: number;
 }
 
 let gridUidCounter = 0;
@@ -68,7 +73,6 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-/** 凸ポリゴン内包判定（反時計回りローカル頂点列） */
 export function isPointInConvexPolygon(lx: number, ly: number, poly: ReadonlyArray<{ x: number; y: number }>): boolean {
   const n = poly.length;
   for (let i = 0; i < n; i++) {
@@ -80,8 +84,9 @@ export function isPointInConvexPolygon(lx: number, ly: number, poly: ReadonlyArr
 }
 
 /**
- * 高解像度「空間パケット場」環境・流体シミュレーション（1パケット = 0.4cm 角）
- * 正圧エアクッション / 負圧急停止 / 結露水膜吸着 / 陽だまりサーマル / 下敷きブースト床 / 薬品スポット
+ * 高解像度「空間パケット場」環境・流体シミュレーション V2.5
+ * 8つの創発現象: ①正圧エアクッション ②負圧急停止 ③結露吸着 ④陽だまりサーマル
+ *               ⑤静電気ホコリ帯電＆放電 ⑥マグナス効果カーブ ⑦きな粉/チョーク粉スリップ ⑧日向熱膨張反り
  */
 export class SpatialPacketGrid {
   public readonly uid: number;
@@ -103,8 +108,11 @@ export class SpatialPacketGrid {
   public readonly humidity: Float32Array;
   public readonly temperature: Float32Array;
   public readonly condensation: Float32Array;
+  public readonly staticField: Float32Array;
   public readonly boostMask: Uint8Array;
   public readonly chemMask: Uint8Array;
+  /** 0: なし, 1: 給食のきな粉, 2: チョークの粉 */
+  public readonly powderMask: Uint8Array;
 
   private elapsedTime = 0;
 
@@ -131,8 +139,10 @@ export class SpatialPacketGrid {
     this.humidity = new Float32Array(total);
     this.temperature = new Float32Array(total);
     this.condensation = new Float32Array(total);
+    this.staticField = new Float32Array(total);
     this.boostMask = new Uint8Array(total);
     this.chemMask = new Uint8Array(total);
+    this.powderMask = new Uint8Array(total);
 
     this.initializeStaticField();
   }
@@ -200,6 +210,13 @@ export class SpatialPacketGrid {
           }
         }
 
+        for (const pw of stage.powderSpots ?? []) {
+          const pd = Math.hypot(wx - pw.center.x, wy - pw.center.y);
+          if (pd < pw.radius * (0.82 + hashNoise2D(c * 0.2, r * 0.2) * 0.3)) {
+            this.powderMask[idx] = pw.flavor === 'kinako' ? 1 : 2;
+          }
+        }
+
         this.roughness[idx] = Math.max(0.01, Math.min(1.0, rough));
         this.gloss[idx] = Math.max(0.05, Math.min(1.0, gls));
         this.tack[idx] = tack;
@@ -243,7 +260,6 @@ export class SpatialPacketGrid {
     }
   }
 
-  /** 下敷きピース（超滑走ブースト床）を焼き込む */
   public applyBoostPad(cx: number, cy: number, sizeX: number, sizeY: number, yaw: number): void {
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
@@ -258,11 +274,11 @@ export class SpatialPacketGrid {
         this.roughness[idx] = 0.01;
         this.tack[idx] = 0;
         this.boostMask[idx] = 1;
+        this.staticField[idx] = 0.45;
       }
     });
   }
 
-  /** 水滴スポイトによる局所加湿・冷却（風裏で結露ゾーンを生む） */
   public addHumiditySource(cx: number, cy: number, radius: number): void {
     this.forEachCellInRadius(cx, cy, radius, (idx, wx, wy) => {
       const d = Math.hypot(wx - cx, wy - cy);
@@ -274,14 +290,18 @@ export class SpatialPacketGrid {
     });
   }
 
-  /** バトル開始前の初期環境（風裏の結露等）を事前計算する */
+  public clearStaticAt(cx: number, cy: number, radius: number): void {
+    this.forEachCellInRadius(cx, cy, radius, (idx) => {
+      this.staticField[idx] *= 0.15;
+    });
+  }
+
   public warmUp(obstacles: ReadonlyArray<ObstacleShadowSource>, iterations = 24): void {
     for (let i = 0; i < iterations; i++) {
       this.updateEnvironment(0.25, obstacles);
     }
   }
 
-  /** 気流遮蔽・カルマン渦・結露生成/蒸発を時間発展させる */
   public updateEnvironment(dt: number, obstacles: ReadonlyArray<ObstacleShadowSource>): void {
     this.elapsedTime += dt;
     const baseWx = this.stage.baseWind.x;
@@ -323,6 +343,11 @@ export class SpatialPacketGrid {
         this.windX[idx] = localWx;
         this.windY[idx] = localWy;
 
+        // 静電気の自然減衰
+        if (this.staticField[idx] > 0) {
+          this.staticField[idx] = Math.max(0, this.staticField[idx] - 0.04 * dt);
+        }
+
         if (!this.flags.condensationEnabled) continue;
 
         const localWindMag = Math.hypot(localWx, localWy);
@@ -339,7 +364,7 @@ export class SpatialPacketGrid {
   }
 
   /**
-   * 定規底面が覆う全パケットの局所力と偏心トルクを積分する
+   * 定規底面の空間パケット力・マグナス揚力・粉体潤滑・静電気帯電・熱反りを統合積分する
    */
   public integrateRulerForces(
     spec: RulerSpec,
@@ -349,6 +374,7 @@ export class SpatialPacketGrid {
     roll: number,
     linVel: Vec3,
     angVelZ: number,
+    dynamicThermalWarp: number,
     dt: number
   ): RulerPacketIntegrationResult {
     const halfThickness = spec.thickness * 0.5;
@@ -375,11 +401,14 @@ export class SpatialPacketGrid {
     let negCount = 0;
     let wetCount = 0;
     let thermalCount = 0;
+    let powderCount = 0;
+    let staticGain = 0;
 
     const cellArea = this.cellSize * this.cellSize;
     const shapeFactor = spec.shapeKind === 'triangle' ? 0.5 : spec.shapeKind === 'semicircle' ? 0.78 : 1.0;
-    const packetWeight = cellArea / Math.max(12.0, spec.length * spec.width * shapeFactor);
+    const packetWeight = cellArea / Math.max(10.0, spec.length * spec.width * shapeFactor);
     const normalForceBase = spec.mass * 98.0;
+    const effectiveWarp = Math.min(0.95, spec.warpedSpinBonus + dynamicThermalWarp);
 
     for (let r = minRow; r <= maxRow; r++) {
       const wy = this.cellCenterY(r);
@@ -403,9 +432,18 @@ export class SpatialPacketGrid {
         const pWindY = this.windY[idx];
         const pTemp = this.temperature[idx];
 
-        let cellFx = pWindX * 2.6 * packetWeight;
-        let cellFy = pWindY * 2.6 * packetWeight;
+        let cellFx = pWindX * 2.8 * packetWeight;
+        let cellFy = pWindY * 2.8 * packetWeight;
         let cellFz = 0;
+
+        // ⑥ マグナス効果カーブ（空気渦スピン偏向）：高回転滑走時に進行方向と直交する揚力でカーブする
+        const relAirVx = linVel.x - pWindX * 8.0;
+        const relAirVy = linVel.y - pWindY * 8.0;
+        if (Math.abs(angVelZ) > 1.2 && Math.hypot(relAirVx, relAirVy) > 8.0) {
+          const magnusCoeff = 0.036 * spec.mass * packetWeight;
+          cellFx += -relAirVy * angVelZ * magnusCoeff;
+          cellFy += relAirVx * angVelZ * magnusCoeff;
+        }
 
         // ④ 陽だまりサーマル
         const thermalStrength = this.flags.thermalEnabled ? Math.max(0, (pTemp - 0.58) / 0.42) : 0;
@@ -421,9 +459,18 @@ export class SpatialPacketGrid {
           const pTack = this.tack[idx];
           const pFilm = this.condensation[idx];
           const isBoost = this.boostMask[idx] === 1;
+          const isPowder = this.powderMask[idx] > 0;
 
           cellFx += this.stage.globalTilt.x * normalForceBase * packetWeight;
           cellFy += this.stage.globalTilt.y * normalForceBase * packetWeight;
+
+          // ⑤ 摩擦静電気チャージ蓄積（乾燥 × 高速滑走 × プラスチック感受性）
+          const dryness = Math.max(0, 1 - this.humidity[idx] - pFilm);
+          if (speed > 14.0 && spec.staticSensitivity > 0.1 && dryness > 0.25) {
+            const chargeDelta = speed * 0.0045 * dryness * spec.staticSensitivity * dt * packetWeight;
+            staticGain += chargeDelta;
+            this.staticField[idx] = Math.min(1.0, this.staticField[idx] + speed * 0.008 * dt);
+          }
 
           const microTurb =
             (hashNoise2D(c * 0.81 + this.elapsedTime * 3.1, r * 0.81 - this.elapsedTime * 2.7) - 0.5) * 3.2;
@@ -433,7 +480,6 @@ export class SpatialPacketGrid {
           let mu = 0.2 + pRough * 0.28 + pTack * 0.35 + spec.baseGripBonus;
 
           if (pFilm > 0.16) {
-            // ③ 結露水膜：低速はメニスカス吸着、超高速は吹き飛ばして乾燥
             wetCount++;
             if (speed > 42.0) {
               this.condensation[idx] = Math.max(0, pFilm - 2.6 * dt);
@@ -442,8 +488,12 @@ export class SpatialPacketGrid {
               mu = 0.58 + pFilm * 0.36 + spec.baseGripBonus;
               cellFz -= 22.0 * pFilm * packetWeight;
             }
-          } else if (speed > vCrit && pRough < 0.46 && tiltSlope < 0.42) {
-            // ① 正圧エアクッション
+          } else if (isPowder) {
+            // ⑦ チョークの粉・きな粉スリップ層：ザラザラと横滑りドリフトし回転が止まらない
+            powderCount++;
+            mu = 0.055;
+          } else if (!spec.isCombTeeth && speed > vCrit && pRough < 0.46 && tiltSlope < 0.42) {
+            // ① 正圧エアクッション（薄い櫛 isCombTeeth は隙間から空気が抜けるためエアクッション0%！）
             airCount++;
             mu = Math.max(isBoost ? 0.008 : 0.011, 0.015 + (1 - pGloss) * 0.018 + spec.baseGripBonus * 0.75);
             cellFz += (5.2 * pGloss + Math.min(6.5, speed * 0.045)) * packetWeight;
@@ -454,7 +504,6 @@ export class SpatialPacketGrid {
             speed > 2.0 &&
             (pRough >= 0.46 || (speed <= vCrit && speed > vCrit * 0.35))
           ) {
-            // ② 負圧ダウンフォース急停止
             negCount++;
             mu = 0.45 + pRough * 0.22 + spec.baseGripBonus;
             cellFz -= (18.0 + pRough * 12.0) * packetWeight;
@@ -462,10 +511,14 @@ export class SpatialPacketGrid {
 
           if (speed > 0.08) {
             const smoothStop = Math.min(1.0, speed / 3.2);
-            // 反った古定規は中央付近しか接地しないため外周の摩擦が弱く、コマのように回り続ける
-            const warpFactor =
-              spec.warpedSpinBonus > 0 && Math.abs(lx) > halfLen * 0.35 ? 1 - spec.warpedSpinBonus * 0.8 : 1;
-            const dragMag = mu * normalForceBase * packetWeight * smoothStop * warpFactor;
+            // ⑧ 熱膨張反り・元からの反り・粉上では外周の回転抵抗が激減してコマのように回り続ける
+            const outerSpinRelief =
+              (effectiveWarp > 0 || isPowder) && Math.abs(lx) > halfLen * 0.32
+                ? isPowder
+                  ? 0.18
+                  : Math.max(0.15, 1 - effectiveWarp * 0.82)
+                : 1.0;
+            const dragMag = mu * normalForceBase * packetWeight * smoothStop * outerSpinRelief;
             cellFx -= (vx / speed) * dragMag;
             cellFy -= (vy / speed) * dragMag;
           }
@@ -488,7 +541,9 @@ export class SpatialPacketGrid {
       airRatio: groundContact > 0 ? airCount / denom : 0,
       negativeSnapRatio: groundContact > 0 ? negCount / denom : 0,
       wetRatio: groundContact > 0 ? wetCount / denom : 0,
-      thermalLiftRatio: totalCovered > 0 ? thermalCount / totalCovered : 0
+      thermalLiftRatio: totalCovered > 0 ? thermalCount / totalCovered : 0,
+      powderRatio: groundContact > 0 ? powderCount / denom : 0,
+      staticGain
     };
   }
 
@@ -496,7 +551,19 @@ export class SpatialPacketGrid {
     const c = Math.floor((wx + this.halfW) / this.cellSize);
     const r = Math.floor((wy + this.halfH) / this.cellSize);
     if (c < 0 || c >= this.cols || r < 0 || r >= this.rows) {
-      return { inside: false, gloss: 0, roughness: 0, condensation: 0, temperature: 0.4, windX: 0, windY: 0, boost: false, chem: false };
+      return {
+        inside: false,
+        gloss: 0,
+        roughness: 0,
+        condensation: 0,
+        temperature: 0.4,
+        windX: 0,
+        windY: 0,
+        boost: false,
+        chem: false,
+        powder: 0,
+        staticField: 0
+      };
     }
     const idx = r * this.cols + c;
     return {
@@ -508,7 +575,9 @@ export class SpatialPacketGrid {
       windX: this.windX[idx],
       windY: this.windY[idx],
       boost: this.boostMask[idx] === 1,
-      chem: this.chemMask[idx] === 1
+      chem: this.chemMask[idx] === 1,
+      powder: this.powderMask[idx] as 0 | 1 | 2,
+      staticField: this.staticField[idx]
     };
   }
 }

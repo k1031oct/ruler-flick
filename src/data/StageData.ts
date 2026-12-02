@@ -1,11 +1,6 @@
 import { PRNG } from '../core/PRNG';
 import type { ObstacleKind, Vec2 } from './StationeryCatalog';
 
-/**
- * 5つの環境フィールド
- * wood: 木目の学習机 / steel: ステンレス製オフィスデスク / window: 窓際の強風＆水筒の影
- * sunbeam: 放課後の陽だまりデスク / lab: 理科室の実験台・斜め製図板
- */
 export type DeskTheme = 'wood' | 'steel' | 'window' | 'sunbeam' | 'lab';
 export const ENV_THEMES: ReadonlyArray<DeskTheme> = ['wood', 'steel', 'window', 'sunbeam', 'lab'];
 
@@ -14,6 +9,8 @@ export interface ScratchLineDef {
   readonly end: Vec2;
   readonly width: number;
   readonly roughness: number;
+  /** 彫刻刀で彫られたイニシャル・相合傘モチーフか */
+  readonly carvingStyle?: 'v_gouge' | 'initials';
 }
 
 export interface SunbeamSpotDef {
@@ -31,10 +28,16 @@ export interface ColdHumiditySourceDef {
   readonly humidityBoost: number;
 }
 
-/** 理科室の薬品スポット（粘着性の高摩擦エリア） */
 export interface ChemSpotDef {
   readonly center: Vec2;
   readonly radius: number;
+}
+
+/** チョークの粉・給食の揚げパンきな粉スリップ層 */
+export interface PowderSpotDef {
+  readonly center: Vec2;
+  readonly radius: number;
+  readonly flavor: 'kinako' | 'chalk';
 }
 
 export interface StagePlacement {
@@ -46,6 +49,8 @@ export interface StagePlacement {
 
 export interface StageConfig {
   readonly stageNumber: number;
+  readonly title: string;
+  readonly subtitle: string;
   readonly envIndex: number;
   readonly theme: DeskTheme;
   readonly npcId: string;
@@ -65,23 +70,55 @@ export interface StageConfig {
   readonly sunbeams: ReadonlyArray<SunbeamSpotDef>;
   readonly coldSources: ReadonlyArray<ColdHumiditySourceDef>;
   readonly chemSpots: ReadonlyArray<ChemSpotDef>;
+  readonly powderSpots: ReadonlyArray<PowderSpotDef>;
   readonly obstacles: ReadonlyArray<StagePlacement>;
 }
 
-/** ステージ番号 → 対戦 NPC（レベル 1〜8 へ段階的に上昇） */
+/**
+ * 全25ステージのシュール学園 × ブラックジョーク名称＆サブタイトル一覧
+ */
+const SURREAL_STAGE_TITLES: ReadonlyArray<[string, string]> = [
+  ['テスト返却直後の気まずい静寂', '赤点を折り曲げて隠した机の上で開幕'],
+  ['給食の揚げパンのきな粉が舞う午後', 'きな粉ゾーンでザラザラと横滑りドリフト！'],
+  ['卒業式前日、彫刻刀で彫られた元カノのイニシャル', '深いV字彫りの黒歴史で負圧急ブレーキ'],
+  ['夏休み最終日、白紙の読書感想文の上', '原稿用紙のマス目だけがツルツル滑る現実逃避'],
+  ['席替えで一番ハズレの教卓の真ん前', '先生の視線とチョークの粉が降り注ぐ最前線'],
+
+  ['保健室の体温計が39.8℃を指したままの机', '仮病のはずが本当に冷や汗が止まらないステンレス'],
+  ['家庭科室のアルミ流し台・三角コーナー横', '超高速エアクッション！落ちたら生ゴミ行き'],
+  ['給食費の封筒を落としたかもしれない廊下側', 'ツルツルの金属面と背筋が凍る焦燥感'],
+  ['技術室・ハンダごてで焦げた跡がある作業台', '深い焦げ傷トラップが滑走を突然止める'],
+  ['生徒指導室の冷たすぎるスチール机', '反省文を書く代わりに定規を弾く度胸試し'],
+
+  ['職員室に呼び出された後の冷や汗デスク', '冷たい水筒の影にびっしょり結露が発生中'],
+  ['春一番と花粉で全員くしゃみ連発の窓際', '猛烈な横風！軽い定規はティッシュと共に飛ぶ'],
+  ['誰のか分からない謎の液体が乾いた跡', '水膜の表面張力でピタッと貼り付く危険地帯'],
+  ['結露でふやけたプリントが張り付く午後', '無風シェルターに陣取るか、高速突破で乾かすか'],
+  ['台風接近中、暴風警報が出そうで出ない4時間目', '午前授業になるかどうかの瀬戸際バトル'],
+
+  ['居残り補習、西日が眩しすぎて黒板が見えない席', '窓サッシの陽だまりで熱反り＆上昇気流ジャンプ！'],
+  ['掃除サボってホウキでチャンバラした直後の陽だまり', '舞い上がるホコリと静電気スパークの午後'],
+  ['転校していったアイツの空席（花瓶なし）', '暖かい日差しだけが差し込むノスタルジー戦場'],
+  ['三者面談の順番待ちで手汗が止まらない廊下脇', '陽だまりサーマルと傷溝が交差する心理戦'],
+  ['昼休みが終わる予鈴の2秒前の焦燥デスク', 'チャイムが鳴り終わる前に全てを決着せよ'],
+
+  ['理科室・塩酸をこぼして変色した実験台', '粘着薬品スポットと斜め傾斜が牙を剥く'],
+  ['アルコールランプの匂いとチョーク粉まみれ地帯', '粉体スリップでスピンが止まらない狂気リンク'],
+  ['美術室の傾いたデッサン台（石膏像の視線付き）', '重力ドリフトで油断すると勝手に滑り落ちる'],
+  ['内申点が1足りない現実と向き合う放課後', '全環境ギミックが容赦なく襲いかかる準決勝'],
+  ['終業式の放課後、誰もいなくなった教室の最終戦争', '重戦車アルミ番長とのラスト・スクールウォーズ']
+];
+
 const NPC_BY_STAGE: ReadonlyArray<string> = [
-  'npc_rookie', 'npc_rookie', 'npc_class_rep', 'npc_class_rep', 'npc_triangle_ace',
-  'npc_class_rep', 'npc_triangle_ace', 'npc_speed_queen', 'npc_speed_queen', 'npc_curve_artist',
-  'npc_triangle_ace', 'npc_speed_queen', 'npc_curve_artist', 'npc_curve_artist', 'npc_spin_senpai',
-  'npc_curve_artist', 'npc_spin_senpai', 'npc_spin_senpai', 'npc_science_doc', 'npc_science_doc',
+  'npc_rookie', 'npc_rookie', 'npc_comb_weirdo', 'npc_class_rep', 'npc_triangle_ace',
+  'npc_class_rep', 'npc_comb_weirdo', 'npc_speed_queen', 'npc_triangle_ace', 'npc_speed_queen',
+  'npc_triangle_ace', 'npc_speed_queen', 'npc_comb_weirdo', 'npc_spin_senpai', 'npc_spin_senpai',
+  'npc_speed_queen', 'npc_spin_senpai', 'npc_spin_senpai', 'npc_science_doc', 'npc_science_doc',
   'npc_spin_senpai', 'npc_science_doc', 'npc_science_doc', 'npc_iron_king', 'npc_iron_king'
 ];
 
 const r1 = (v: number): number => Math.round(v * 10) / 10;
 
-/**
- * ステージ番号からシード固定で環境構成を生成する（毎回同一の机が生成される）
- */
 function buildStage(n: number): StageConfig {
   const env = Math.floor((n - 1) / 5);
   const k = (n - 1) % 5;
@@ -104,36 +141,37 @@ function buildStage(n: number): StageConfig {
   const sunbeams: SunbeamSpotDef[] = [];
   const coldSources: ColdHumiditySourceDef[] = [];
   const chemSpots: ChemSpotDef[] = [];
+  const powderSpots: PowderSpotDef[] = [];
   const obstacles: StagePlacement[] = [];
 
-  const addScratches = (count: number, rough: number): void => {
+  const addScratches = (count: number, rough: number, forceInitials = false): void => {
     for (let i = 0; i < count; i++) {
-      const cx = rng.range(-hw + 12, hw - 12);
-      const cy = rng.range(-hh * 0.42, hh * 0.42);
-      const ang = rng.range(-0.55, 0.55);
-      const len = rng.range(11, 20);
+      const cx = rng.range(-hw + 13, hw - 13);
+      const cy = rng.range(-hh * 0.4, hh * 0.4);
+      const ang = rng.range(-0.45, 0.45);
+      const len = rng.range(11, 19);
       const dx = (Math.cos(ang) * len) / 2;
       const dy = (Math.sin(ang) * len) / 2;
       scratches.push({
         start: { x: r1(cx - dx), y: r1(cy - dy) },
         end: { x: r1(cx + dx), y: r1(cy + dy) },
-        width: r1(rng.range(1.0, 1.4)),
-        roughness: rough
+        width: r1(rng.range(1.1, 1.5)),
+        roughness: rough,
+        carvingStyle: forceInitials && i === 0 ? 'initials' : 'v_gouge'
       });
     }
   };
 
   const addSunbeam = (intensity: number): void => {
     sunbeams.push({
-      center: { x: r1(rng.range(-hw * 0.4, hw * 0.4)), y: r1(rng.range(-5, 5)) },
-      radiusX: r1(rng.range(12, 16.5)),
-      radiusY: r1(rng.range(7.5, 10)),
+      center: { x: r1(rng.range(-hw * 0.36, hw * 0.36)), y: r1(rng.range(-5, 5)) },
+      radiusX: r1(rng.range(13, 17)),
+      radiusY: r1(rng.range(8, 10.5)),
       angleRad: -0.32,
       intensity
     });
   };
 
-  // 風上側に冷たい水筒を置き、その風下に結露発生源を設ける
   const addBottle = (): void => {
     const windSign = wind.x >= 0 ? 1 : -1;
     const bx = r1(-windSign * rng.range(12, 18));
@@ -147,7 +185,14 @@ function buildStage(n: number): StageConfig {
       baseGloss = 0.78 + k * 0.025;
       baseRoughness = 0.14;
       edgeWear = 0.34;
-      addScratches(1 + Math.floor(k / 2), 0.82);
+      addScratches(1 + Math.floor(k / 2), 0.82, n === 3);
+      if (n === 2) {
+        powderSpots.push({ center: { x: 0, y: 0 }, radius: 11.5, flavor: 'kinako' });
+      }
+      if (n === 5) {
+        powderSpots.push({ center: { x: -12, y: 4 }, radius: 8.5, flavor: 'chalk' });
+        powderSpots.push({ center: { x: 12, y: -4 }, radius: 8.5, flavor: 'chalk' });
+      }
       break;
     }
     case 1: {
@@ -169,11 +214,11 @@ function buildStage(n: number): StageConfig {
     }
     case 3: {
       wind = { x: r1(rng.range(-0.3, 0.3)), y: r1(rng.range(-0.1, 0.1)) };
-      humidity = 0.3;
-      temperature = 0.52;
-      addSunbeam(0.92);
-      if (k >= 2) addSunbeam(0.8);
-      addScratches(1 + (k >= 3 ? 1 : 0), 0.84);
+      humidity = 0.26; // 乾燥して静電気が起きやすい放課後
+      temperature = 0.54;
+      addSunbeam(0.94);
+      if (k >= 2) addSunbeam(0.82);
+      addScratches(1 + (k >= 3 ? 1 : 0), 0.84, k === 2);
       break;
     }
     default: {
@@ -182,10 +227,13 @@ function buildStage(n: number): StageConfig {
       edgeWear = 0.24;
       const ts = rng.next() < 0.5 ? -1 : 1;
       tilt = { x: Math.round(ts * (0.05 + k * 0.015) * 1000) / 1000, y: Math.round(rng.range(-0.03, 0.03) * 1000) / 1000 };
-      humidity = 0.4;
+      humidity = 0.38;
       const chemCount = 2 + Math.floor(k / 2);
       for (let i = 0; i < chemCount; i++) {
         chemSpots.push({ center: { x: r1(rng.range(-hw + 10, hw - 10)), y: r1(rng.range(-9, 9)) }, radius: r1(rng.range(3, 4.5)) });
+      }
+      if (n === 22 || n === 25) {
+        powderSpots.push({ center: { x: r1(rng.range(-10, 10)), y: 0 }, radius: 10.0, flavor: 'chalk' });
       }
       if (k >= 1) {
         const sign = rng.next() < 0.5 ? -1 : 1;
@@ -195,13 +243,17 @@ function buildStage(n: number): StageConfig {
         addBottle();
       }
       if (k >= 2) addSunbeam(0.88);
-      if (k >= 3) addScratches(2, 0.9);
+      if (k >= 3) addScratches(2, 0.9, true);
       break;
     }
   }
 
+  const [title, subtitle] = SURREAL_STAGE_TITLES[n - 1] ?? [`第${n}時限目`, '放課後の教室'];
+
   return {
     stageNumber: n,
+    title,
+    subtitle,
     envIndex: env,
     theme: ENV_THEMES[env],
     npcId: NPC_BY_STAGE[n - 1],
@@ -221,6 +273,7 @@ function buildStage(n: number): StageConfig {
     sunbeams,
     coldSources,
     chemSpots,
+    powderSpots,
     obstacles
   };
 }
@@ -228,9 +281,10 @@ function buildStage(n: number): StageConfig {
 export const TOTAL_STAGES = 25;
 export const STAGE_CONFIGS: ReadonlyArray<StageConfig> = Array.from({ length: TOTAL_STAGES }, (_v, i) => buildStage(i + 1));
 
-/** ホーム画面の試し弾き用デスク（陽だまりと木目溝を1つずつ配置） */
 export const HOME_STAGE: StageConfig = {
   stageNumber: 0,
+  title: '放課後のマイデスク',
+  subtitle: '自由に弾いてマイセットの感触を確かめよう',
   envIndex: 0,
   theme: 'wood',
   npcId: 'npc_rookie',
@@ -242,13 +296,14 @@ export const HOME_STAGE: StageConfig = {
   edgeWearRoughness: 0.3,
   globalTilt: { x: 0, y: 0 },
   baseWind: { x: 0, y: 0 },
-  ambientHumidity: 0.35,
-  ambientTemperature: 0.45,
+  ambientHumidity: 0.32,
+  ambientTemperature: 0.46,
   playerStart: { position: { x: -6, y: -9 }, yawRad: 0.1 },
   cpuStart: { position: { x: 100, y: 100 }, yawRad: 0 },
-  scratches: [{ start: { x: -26, y: 4 }, end: { x: -12, y: 9 }, width: 1.2, roughness: 0.88 }],
-  sunbeams: [{ center: { x: 18, y: 5 }, radiusX: 12, radiusY: 8, angleRad: -0.3, intensity: 0.9 }],
+  scratches: [{ start: { x: -24, y: 4 }, end: { x: -10, y: 8 }, width: 1.3, roughness: 0.88, carvingStyle: 'initials' }],
+  sunbeams: [{ center: { x: 18, y: 5 }, radiusX: 13, radiusY: 8.5, angleRad: -0.3, intensity: 0.92 }],
   coldSources: [],
   chemSpots: [],
-  obstacles: []
+  powderSpots: [{ center: { x: -4, y: 7 }, radius: 6.5, flavor: 'kinako' }],
+  obstacles: [{ id: 'home_eraser', kind: 'mono_eraser', position: { x: 10, y: -4 }, yawRad: 0.25 }]
 };

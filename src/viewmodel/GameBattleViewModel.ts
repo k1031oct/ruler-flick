@@ -79,18 +79,21 @@ export class GameBattleViewModel {
   private readonly replayEngine = new ReplayEngine();
 
   private isVersusMode = false;
+  private isBattleRoyale = false;
+  private royalPlacement: number | null = null;
+  private resultQuip = '';
+  private extraLoadouts: Partial<Record<Owner, Loadout>> = {};
+  private notifiedFallenIds = new Set<string>();
   private isReplayPlayback = false;
   private replayShotQueue: TurnShotRecord[] = [];
   private replayWaitTimer = 0;
 
   private turnPhase: TurnPhase = 'AIM';
   private activeActor: Owner = 'P1';
-  private nextActorAfterSettle: Owner = 'P2';
   private matchWinner: Owner | null = null;
 
   private simAccumSec = 0;
   private simFrameCounter = 0;
-  private settleTimerSec = 0;
   private simElapsedSec = 0;
   private phaseTimerSec = 0;
   private cpuShotPlan: AIShotPlan | null = null;
@@ -163,6 +166,9 @@ export class GameBattleViewModel {
   public enterHomeSandbox(): void {
     this.route = 'HOME';
     this.isVersusMode = false;
+    this.isBattleRoyale = false;
+    this.royalPlacement = null;
+    this.resultQuip = '';
     this.isReplayPlayback = false;
     this.opponentNpc = null;
     this.stageConfig = this.stageRepo.getHomeStage();
@@ -188,6 +194,7 @@ export class GameBattleViewModel {
     this.matchWinner = null;
     this.effects = [];
     this.fallProgressMap.clear();
+    this.notifiedFallenIds.clear();
     this.soundEngine.updateSlide(0, 0);
   }
 
@@ -197,11 +204,15 @@ export class GameBattleViewModel {
   public startSoloBattle(stageNumber: number, customSeed?: number): void {
     this.route = 'BATTLE';
     this.isVersusMode = false;
+    this.isBattleRoyale = false;
+    this.royalPlacement = null;
+    this.resultQuip = '';
     this.isReplayPlayback = false;
     this.currentStageNumber = Math.max(1, Math.min(this.stageRepo.getTotalStages(), stageNumber));
     this.stageConfig = this.stageRepo.getStageConfig(this.currentStageNumber);
     this.opponentNpc = this.stageRepo.getNpc(this.stageConfig.npcId);
     this.p2Loadout = this.stageRepo.getNpcLoadout(this.stageConfig.npcId);
+    this.extraLoadouts = { P2: this.p2Loadout };
     this.activeRules = this.ruleRepo.getRulesForMode('SOLO');
     this.matchSeed = customSeed ?? freshSeed();
 
@@ -215,6 +226,9 @@ export class GameBattleViewModel {
   public startVersusBattle(subMode: VersusSubMode, customSeed?: number, stageNumber = 6): void {
     this.route = 'BATTLE';
     this.isVersusMode = true;
+    this.isBattleRoyale = false;
+    this.royalPlacement = null;
+    this.resultQuip = '';
     this.isReplayPlayback = false;
     this.currentStageNumber = stageNumber;
     this.stageConfig = this.stageRepo.getStageConfig(stageNumber);
@@ -225,11 +239,43 @@ export class GameBattleViewModel {
       ...p1,
       skinId: p1.skinId === 'skin_neon_yellow' ? 'skin_cosmic_holo' : 'skin_neon_yellow'
     };
+    this.extraLoadouts = { P2: this.p2Loadout };
     this.activeRules = this.ruleRepo.getRulesForMode('VERSUS');
     this.matchSeed = customSeed ?? freshSeed();
 
     this.versusManager.startMatch(subMode, this.activeRules.roundsToWin, this.activeRules.turnTimeLimitSec);
     this.initRoundOrDraft();
+  }
+
+  /**
+   * 4体同時サバイバル乱戦「バトルロイヤル（ROYAL）」を開始する
+   */
+  public startRoyalBattle(customSeed?: number): void {
+    this.route = 'BATTLE';
+    this.isVersusMode = false;
+    this.isBattleRoyale = true;
+    this.royalPlacement = null;
+    this.resultQuip = '';
+    this.isReplayPlayback = false;
+    this.matchSeed = customSeed ?? freshSeed();
+
+    const royalStages = [5, 10, 15, 19, 22, 25];
+    const pickedStage = royalStages[Math.abs(this.matchSeed) % royalStages.length];
+    this.currentStageNumber = pickedStage;
+    this.stageConfig = this.stageRepo.getStageConfig(pickedStage);
+    this.opponentNpc = this.stageRepo.getNpc('npc_comb_weirdo');
+
+    const l2 = this.stageRepo.getNpcLoadout('npc_comb_weirdo');
+    const l3 = this.stageRepo.getNpcLoadout('npc_lunch_rush');
+    const l4 = this.stageRepo.getNpcLoadout('npc_president');
+    this.p2Loadout = l2;
+    this.extraLoadouts = { P2: l2, P3: l3, P4: l4 };
+
+    this.activeRules = { ...this.ruleRepo.getRulesForMode('SOLO'), draftEnabled: false, roundsToWin: 1 };
+    this.setupManager.skipDraft();
+    this.versusManager.startMatch('HOTSEAT_PC', 1, 0);
+    this.spawnBattleWorld(this.progressRepo.getActiveLoadout(), this.p2Loadout, []);
+    this.showToast('👑 4体サバイバル乱戦開幕！生き残れ！');
   }
 
   private startReplayPlayback(payload: ReplayPayload): void {
@@ -293,20 +339,34 @@ export class GameBattleViewModel {
     const p1Vis = this.rulerRepo.getVisualRuler(p1Loadout.rulerId, p1Loadout.skinId, 'P1');
     const p2Vis = this.rulerRepo.getVisualRuler(p2Loadout.rulerId, p2Loadout.skinId, 'P2');
 
-    this.physicsWorld.addRuler(
-      'ruler_p1',
-      'P1',
-      p1Vis,
-      effectiveStage.playerStart.position,
-      effectiveStage.playerStart.yawRad
-    );
-    this.physicsWorld.addRuler(
-      'ruler_p2',
-      'P2',
-      p2Vis,
-      effectiveStage.cpuStart.position,
-      effectiveStage.cpuStart.yawRad
-    );
+    if (this.isBattleRoyale) {
+      const hw = effectiveStage.deskWidth * 0.5;
+      const hh = effectiveStage.deskHeight * 0.5;
+      const l3 = this.extraLoadouts.P3 ?? p2Loadout;
+      const l4 = this.extraLoadouts.P4 ?? p2Loadout;
+      const p3Vis = this.rulerRepo.getVisualRuler(l3.rulerId, l3.skinId, 'P3');
+      const p4Vis = this.rulerRepo.getVisualRuler(l4.rulerId, l4.skinId, 'P4');
+
+      this.physicsWorld.addRuler('ruler_p1', 'P1', p1Vis, { x: 0, y: -hh + 8.5 }, 0);
+      this.physicsWorld.addRuler('ruler_p2', 'P2', p2Vis, { x: 0, y: hh - 8.5 }, Math.PI);
+      this.physicsWorld.addRuler('ruler_p3', 'P3', p3Vis, { x: -hw + 10.5, y: 0 }, -Math.PI * 0.5);
+      this.physicsWorld.addRuler('ruler_p4', 'P4', p4Vis, { x: hw - 10.5, y: 0 }, Math.PI * 0.5);
+    } else {
+      this.physicsWorld.addRuler(
+        'ruler_p1',
+        'P1',
+        p1Vis,
+        effectiveStage.playerStart.position,
+        effectiveStage.playerStart.yawRad
+      );
+      this.physicsWorld.addRuler(
+        'ruler_p2',
+        'P2',
+        p2Vis,
+        effectiveStage.cpuStart.position,
+        effectiveStage.cpuStart.yawRad
+      );
+    }
 
     for (const obs of effectiveStage.obstacles) {
       this.physicsWorld.addObstacle(
@@ -345,10 +405,10 @@ export class GameBattleViewModel {
     this.gifExporter?.clearBuffer();
     this.simAccumSec = 0;
     this.simFrameCounter = 0;
-    this.settleTimerSec = 0;
     this.simElapsedSec = 0;
     this.phaseTimerSec = 0;
     this.fallProgressMap.clear();
+    this.notifiedFallenIds.clear();
     this.effects = [];
 
     this.activeActor = 'P1';
@@ -482,6 +542,12 @@ export class GameBattleViewModel {
       case 'START_VERSUS': {
         this.soundEngine.playUiClick();
         this.startVersusBattle(action.subMode);
+        break;
+      }
+
+      case 'START_ROYAL': {
+        this.soundEngine.playUiClick();
+        this.startRoyalBattle();
         break;
       }
 
@@ -709,7 +775,9 @@ export class GameBattleViewModel {
 
       case 'REMATCH_OR_NEXT': {
         this.soundEngine.playUiClick();
-        if (this.isVersusMode) {
+        if (this.isBattleRoyale) {
+          this.startRoyalBattle();
+        } else if (this.isVersusMode) {
           this.startVersusBattle(this.versusManager.subMode);
         } else if (action.nextStage) {
           this.startSoloBattle(this.currentStageNumber + 1);
@@ -838,6 +906,22 @@ export class GameBattleViewModel {
     }
   }
 
+  private getLoadoutForOwner(actor: Owner): Loadout {
+    if (actor === 'P1') return this.progressRepo.getActiveLoadout();
+    return this.extraLoadouts[actor] ?? this.p2Loadout ?? this.progressRepo.getActiveLoadout();
+  }
+
+  private findNextAliveActor(afterActor: Owner): Owner {
+    const order: ReadonlyArray<Owner> = this.isBattleRoyale ? ['P1', 'P2', 'P3', 'P4'] : ['P1', 'P2'];
+    const startIdx = Math.max(0, order.indexOf(afterActor));
+    for (let step = 1; step <= order.length; step++) {
+      const cand = order[(startIdx + step) % order.length];
+      const r = this.physicsWorld.rulers.find((x) => x.owner === cand);
+      if (r && !r.isFallen) return cand;
+    }
+    return 'P1';
+  }
+
   private executeActorShot(
     actor: Owner,
     anchorLocal: Vec2,
@@ -845,19 +929,53 @@ export class GameBattleViewModel {
     chargePower: number,
     broadcastIfP2P: boolean
   ): void {
-    const loadout = actor === 'P1' ? this.progressRepo.getActiveLoadout() : this.p2Loadout ?? this.progressRepo.getActiveLoadout();
+    const loadout = this.getLoadoutForOwner(actor);
     const pencil = this.rulerRepo.getPencilSpec(loadout.pencilId);
     const cap = this.rulerRepo.getCapSpec(loadout.capId);
 
-    const rulerId = actor === 'P1' ? 'ruler_p1' : 'ruler_p2';
-    this.physicsWorld.applyEdgeSnapImpulse(rulerId, anchorLocal, launchDirWorld, chargePower, {
-      powerScale: pencil.powerScale * cap.powerScale,
+    // 決定論的カオス文房具補正（バトルロッカー暴発・ペットボトル蓋支点ブレ・コンパス針傷痕）
+    const gearRng = new PRNG(mixSeed(this.matchSeed, this.turnCounter * 31 + 777));
+    let finalAnchor = anchorLocal;
+    if (cap.anchorJitterCm && cap.anchorJitterCm > 0) {
+      finalAnchor = {
+        x: anchorLocal.x + gearRng.range(-cap.anchorJitterCm, cap.anchorJitterCm),
+        y: anchorLocal.y + gearRng.range(-cap.anchorJitterCm * 0.5, cap.anchorJitterCm * 0.5)
+      };
+    }
+
+    let finalDir = launchDirWorld;
+    if (pencil.angleJitterRad && pencil.angleJitterRad > 0) {
+      const baseAng = Math.atan2(launchDirWorld.y, launchDirWorld.x);
+      const jittered = baseAng + gearRng.range(-pencil.angleJitterRad, pencil.angleJitterRad);
+      finalDir = { x: Math.cos(jittered), y: Math.sin(jittered) };
+    }
+
+    let homerunMul = 1.0;
+    if (pencil.randomHomerunChance && gearRng.next() < pencil.randomHomerunChance) {
+      homerunMul = 1.48;
+      if (actor === 'P1') {
+        this.showToast('🦵 バネ暴発ホームラン！！威力1.48倍！');
+      }
+    }
+
+    const rulerId = `ruler_${actor.toLowerCase()}`;
+    const targetRuler = this.physicsWorld.rulers.find((r) => r.id === rulerId);
+
+    if (cap.leavesNeedleScratch && targetRuler) {
+      const rot = extractEulerAndFlip(targetRuler.body.quaternion);
+      const wx = targetRuler.body.position.x + finalAnchor.x * Math.cos(rot.yaw) - finalAnchor.y * Math.sin(rot.yaw);
+      const wy = targetRuler.body.position.y + finalAnchor.x * Math.sin(rot.yaw) + finalAnchor.y * Math.cos(rot.yaw);
+      this.spawnEffect('needle_scratch', wx, wy, finalDir.x * 0.4, finalDir.y * 0.4, 1.35, 14.0, 'rgba(255, 245, 220, 0.78)');
+    }
+
+    this.physicsWorld.applyEdgeSnapImpulse(rulerId, finalAnchor, finalDir, chargePower, {
+      powerScale: pencil.powerScale * cap.powerScale * homerunMul,
       spinTorqueScale: pencil.spinTorqueScale,
-      hopZScale: cap.hopZScale
+      hopZScale: cap.hopZScale + (pencil.scoopHopBonus ?? 0)
     });
 
-    this.soundEngine.playFlick(Math.min(1, chargePower));
-    this.shakeIntensity = Math.max(this.shakeIntensity, chargePower * 0.25);
+    this.soundEngine.playFlick(Math.min(1, chargePower * homerunMul));
+    this.shakeIntensity = Math.max(this.shakeIntensity, chargePower * homerunMul * 0.25);
 
     if (this.route === 'BATTLE' && !this.isReplayPlayback) {
       const shotRec: TurnShotRecord = { actor, anchorLocal, launchDirWorld, chargePower };
@@ -870,8 +988,6 @@ export class GameBattleViewModel {
     this.chargeBendRatio = 0;
     this.chargeEdgeProximity = 0;
     this.turnPhase = 'SIMULATING';
-    this.nextActorAfterSettle = actor === 'P1' ? 'P2' : 'P1';
-    this.settleTimerSec = 0;
     this.simElapsedSec = 0;
     this.turnCounter++;
   }
@@ -928,15 +1044,19 @@ export class GameBattleViewModel {
       return this.buildUiState();
     }
 
+    // 学校環境アンビエント音響（蛍光灯ハム・秒針・窓風・遠くの校庭反響）の駆動
+    this.soundEngine.updateSchoolAmbient(dt, this.stageConfig.theme);
+
     // ホーム画面のライブ試し弾き更新
     if (this.route === 'HOME') {
       this.stepDeterministicPhysics(dt, false);
       const r1 = this.physicsWorld.rulers[0];
       if (r1 && r1.isFallen) {
         this.enterHomeSandbox();
-      } else if (this.turnPhase === 'SIMULATING' && this.physicsWorld.areAllBodiesSettled()) {
+      } else if (this.turnPhase === 'SIMULATING' && (this.physicsWorld.areAllBodiesSettled() || this.simElapsedSec > 3.5)) {
         this.turnPhase = 'AIM';
       }
+      this.updateEffects(dt);
       return this.buildUiState();
     }
 
@@ -979,27 +1099,47 @@ export class GameBattleViewModel {
         this.stepDeterministicPhysics(dt, false);
         if (this.isReplayPlayback) break;
         this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 0.38) {
-          const cpu = this.physicsWorld.rulers.find((r) => r.owner === 'P2');
-          const player = this.physicsWorld.rulers.find((r) => r.owner === 'P1');
-          if (cpu && player) {
-            const shotRng = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 101));
-            this.cpuShotPlan = this.aiController.computeBestShot(
-              cpu,
-              player,
-              this.physicsWorld.obstacles,
-              this.packetGrid,
-              this.stageConfig,
-              this.opponentNpc?.persona ?? 'balanced',
-              shotRng
-            );
-            this.chargeAnchorLocal = this.cpuShotPlan.anchorLocal;
-            this.chargeLaunchDirWorld = this.cpuShotPlan.launchDirWorld;
-            this.chargeBendRatio = 0;
-            this.soundEngine.playPress();
-            this.turnPhase = 'CPU_CHARGING';
+        if (this.phaseTimerSec >= 0.32) {
+          const cpu = this.physicsWorld.rulers.find((r) => r.owner === this.activeActor && !r.isFallen);
+          const rivals = this.physicsWorld.rulers.filter((r) => r.owner !== this.activeActor && !r.isFallen);
+          if (!cpu || rivals.length === 0) {
+            this.activeActor = this.findNextAliveActor(this.activeActor);
+            this.turnPhase = this.activeActor === 'P1' ? 'AIM' : 'CPU_THINKING';
             this.phaseTimerSec = 0;
+            break;
           }
+          // 最も近い生存ライバルをターゲットに選ぶ
+          let target = rivals[0];
+          let bestDist = Infinity;
+          for (const rv of rivals) {
+            const d = Math.hypot(rv.body.position.x - cpu.body.position.x, rv.body.position.y - cpu.body.position.y);
+            if (d < bestDist) {
+              bestDist = d;
+              target = rv;
+            }
+          }
+          const shotRng = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 101));
+          const persona =
+            this.activeActor === 'P3'
+              ? 'blitz_spin'
+              : this.activeActor === 'P4'
+                ? 'tank_boss'
+                : (this.opponentNpc?.persona ?? 'balanced');
+          this.cpuShotPlan = this.aiController.computeBestShot(
+            cpu,
+            target,
+            this.physicsWorld.obstacles,
+            this.packetGrid,
+            this.stageConfig,
+            persona,
+            shotRng
+          );
+          this.chargeAnchorLocal = this.cpuShotPlan.anchorLocal;
+          this.chargeLaunchDirWorld = this.cpuShotPlan.launchDirWorld;
+          this.chargeBendRatio = 0;
+          this.soundEngine.playPress();
+          this.turnPhase = 'CPU_CHARGING';
+          this.phaseTimerSec = 0;
         }
         break;
       }
@@ -1007,13 +1147,13 @@ export class GameBattleViewModel {
       case 'CPU_CHARGING': {
         this.stepDeterministicPhysics(dt, false);
         this.phaseTimerSec += dt;
-        const progress = Math.min(1, this.phaseTimerSec / 0.44);
+        const progress = Math.min(1, this.phaseTimerSec / 0.38);
         const plan = this.cpuShotPlan;
         if (plan) {
           this.chargeBendRatio = progress * plan.chargePower;
           this.chargeEdgeProximity = progress;
           if (progress >= 1) {
-            this.executeActorShot('P2', plan.anchorLocal, plan.launchDirWorld, plan.chargePower, false);
+            this.executeActorShot(this.activeActor, plan.anchorLocal, plan.launchDirWorld, plan.chargePower, false);
           }
         }
         break;
@@ -1023,29 +1163,40 @@ export class GameBattleViewModel {
         this.simElapsedSec += dt;
         this.stepDeterministicPhysics(dt, true);
 
-        const fallenOwner = this.checkFallenOwner();
-        if (fallenOwner) {
+        // 4体乱戦中の途中脱落通知
+        if (this.isBattleRoyale) {
+          for (const r of this.physicsWorld.rulers) {
+            if (r.isFallen && !this.notifiedFallenIds.has(r.id)) {
+              this.notifiedFallenIds.add(r.id);
+              this.soundEngine.playFall();
+              this.shakeIntensity = Math.max(this.shakeIntensity, 0.48);
+              if (r.owner !== 'P1') {
+                this.showToast(`💥 ${r.owner} 机外へ転落！残り ${this.physicsWorld.rulers.filter((x) => !x.isFallen).length} 体`);
+              }
+            }
+          }
+        }
+
+        const shouldEndMatch = this.checkBattleShouldEnd();
+        if (shouldEndMatch) {
           this.turnPhase = 'ROUND_FALLING';
           this.phaseTimerSec = 0;
           this.soundEngine.updateSlide(0, 0);
-          this.soundEngine.playFall();
+          if (!this.isBattleRoyale) {
+            this.soundEngine.playFall();
+          }
           this.shakeIntensity = Math.max(this.shakeIntensity, 0.55);
           break;
         }
 
-        if (this.physicsWorld.areAllBodiesSettled() || this.simElapsedSec > 6.5) {
-          this.settleTimerSec += dt;
-          if (this.settleTimerSec >= 0.20 || this.simElapsedSec > 6.5) {
-            this.soundEngine.updateSlide(0, 0);
-            this.activeActor = this.nextActorAfterSettle;
-            this.versusManager.onTurnStarted(this.activeActor);
-            this.replayWaitTimer = 0.4;
-            this.turnPhase =
-              !this.isVersusMode && this.activeActor === 'P2' ? 'CPU_THINKING' : 'AIM';
-            this.phaseTimerSec = 0;
-          }
-        } else {
-          this.settleTimerSec = 0;
+        // 【V2.5 重大修正】全ボディ静止（または3.5s安全上限）と同時に追加遅延 0ms で即座に次ターンへ移行！
+        if (this.physicsWorld.areAllBodiesSettled() || this.simElapsedSec > 3.5) {
+          this.soundEngine.updateSlide(0, 0);
+          this.activeActor = this.findNextAliveActor(this.activeActor);
+          this.versusManager.onTurnStarted(this.activeActor);
+          this.replayWaitTimer = 0.35;
+          this.turnPhase = !this.isVersusMode && this.activeActor !== 'P1' ? 'CPU_THINKING' : 'AIM';
+          this.phaseTimerSec = 0;
         }
         break;
       }
@@ -1058,22 +1209,34 @@ export class GameBattleViewModel {
             this.fallProgressMap.set(r.id, Math.min(1, (this.fallProgressMap.get(r.id) ?? 0) + dt * 2.2));
           }
         }
-        if (this.phaseTimerSec >= 0.60) {
-          const p2Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen);
-          const p1Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen);
-          const roundWinner: Owner = p2Fallen && !p1Fallen ? 'P1' : 'P2';
-          const res = this.versusManager.recordRoundWinner(roundWinner);
-
-          if (!res.matchWinner) {
-            // 次のラウンドへ進む（2本/3本先取設定時）
-            this.soundEngine.playResult(roundWinner === 'P1');
-            this.initRoundOrDraft();
-          } else {
-            this.matchWinner = res.matchWinner;
-            this.soundEngine.playResult(res.matchWinner === 'P1');
-            this.settleMatchEconomy(res.matchWinner === 'P1');
+        if (this.phaseTimerSec >= 0.58) {
+          if (this.isBattleRoyale) {
+            const p1Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen);
+            const aliveRulers = this.physicsWorld.rulers.filter((r) => !r.isFallen);
+            const placement = !p1Fallen ? 1 : Math.min(4, aliveRulers.length + 1);
+            this.royalPlacement = placement;
+            const winnerOwner: Owner = !p1Fallen ? 'P1' : (aliveRulers[0]?.owner ?? 'P2');
+            this.matchWinner = winnerOwner;
+            this.soundEngine.playResult(placement === 1);
+            this.settleRoyalEconomy(placement);
             this.turnPhase = 'MATCH_RESULT';
             this.phaseTimerSec = 0;
+          } else {
+            const p2Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen);
+            const p1Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen);
+            const roundWinner: Owner = p2Fallen && !p1Fallen ? 'P1' : 'P2';
+            const res = this.versusManager.recordRoundWinner(roundWinner);
+
+            if (!res.matchWinner) {
+              this.soundEngine.playResult(roundWinner === 'P1');
+              this.initRoundOrDraft();
+            } else {
+              this.matchWinner = res.matchWinner;
+              this.soundEngine.playResult(res.matchWinner === 'P1');
+              this.settleMatchEconomy(res.matchWinner === 'P1');
+              this.turnPhase = 'MATCH_RESULT';
+              this.phaseTimerSec = 0;
+            }
           }
         }
         break;
@@ -1090,9 +1253,24 @@ export class GameBattleViewModel {
   }
 
   /**
-   * レベル差 ΔL に基づく偏差ポイント経済の精算
+   * レベル差 ΔL に基づく偏差ポイント経済の精算 ＆ シュール学園講評テキスト決定
    */
   private settleMatchEconomy(didP1Win: boolean): void {
+    const winQuips = [
+      '「チャイムが鳴る前に相手の文房具を床のホコリまみれにしてやった。」',
+      '「落ちた定規の角が欠けた音がした。気まずい沈黙が教室を包む。」',
+      '「勝利の味は、なぜか給食の脱脂粉乳と削りカスの匂いがした。」',
+      '「先生が見ていない隙の完全勝利。内申点には1ミリも反映されない。」'
+    ];
+    const loseQuips = [
+      '「自分の定規が埃っぽい床の隅へ滑り込み、上履きの裏に踏まれた。」',
+      '「負けた言い訳に『机の傷のせい』と言ったが、誰も聞いていなかった。」',
+      '「拾い上げた定規に謎のガムと黒板消しの粉が付着していた…。」',
+      this.opponentNpc?.tauntQuote ? `相手「${this.opponentNpc.tauntQuote}」` : '「放課後の教室に、乾いた落下音だけが虚しく響いた。」'
+    ];
+    const qIdx = Math.abs(this.matchSeed + this.turnCounter) % 4;
+    this.resultQuip = didP1Win ? winQuips[qIdx] : loseQuips[qIdx];
+
     if (this.isReplayPlayback) return;
 
     const playerRank = EconomyCalculator.loadoutRank(this.progressRepo.getActiveLoadout());
@@ -1112,6 +1290,33 @@ export class GameBattleViewModel {
       this.lastPointDelta = { delta: actualDelta, reason: 'WIN', ageSec: 0 };
     } else {
       const { actualDelta } = this.progressRepo.recordLoss(calc.losePenaltyPt);
+      this.lastPointDelta = { delta: actualDelta, reason: 'LOSE', ageSec: 0 };
+    }
+  }
+
+  /**
+   * 4体バトルロイヤルの順位精算
+   */
+  private settleRoyalEconomy(placement: number): void {
+    const quipsByRank: Record<number, string> = {
+      1: '「3本の屍を越えて机上の覇者に君臨。なお次の授業は小テストである。」',
+      2: '「準優勝。銀メダルという名の『最後まで漁夫の利を狙った人』の称号を得た。」',
+      3: '「3位脱落。乱戦のど真ん中で誰かのクシの歯に巻き込まれて消えた。」',
+      4: '「開幕即落ち4位。休み時間開始8秒であなたの昼休みは終了した。」'
+    };
+    this.resultQuip = quipsByRank[placement] ?? quipsByRank[4];
+
+    if (this.isReplayPlayback) return;
+
+    if (placement === 1) {
+      const { actualDelta } = this.progressRepo.recordWin(0, 180);
+      this.lastPointDelta = { delta: actualDelta, reason: 'WIN', ageSec: 0 };
+    } else if (placement === 2) {
+      const { actualDelta } = this.progressRepo.recordWin(0, 55);
+      this.lastPointDelta = { delta: actualDelta, reason: 'WIN', ageSec: 0 };
+    } else {
+      const pen = placement === 3 ? 25 : 45;
+      const { actualDelta } = this.progressRepo.recordLoss(pen);
       this.lastPointDelta = { delta: actualDelta, reason: 'LOSE', ageSec: 0 };
     }
   }
@@ -1186,6 +1391,25 @@ export class GameBattleViewModel {
       }
     }
 
+    for (const zap of events.electroZaps) {
+      this.soundEngine.playStaticZap();
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.32);
+      for (let i = 0; i < 7; i++) {
+        const ang = (Math.PI * 2 * i) / 7 + 0.15;
+        const sp = 22;
+        this.spawnEffect(
+          'electro_zap',
+          zap.position.x,
+          zap.position.y,
+          Math.cos(ang) * sp,
+          Math.sin(ang) * sp,
+          0.7,
+          0.32,
+          'rgba(168, 240, 255, 0.96)'
+        );
+      }
+    }
+
     let maxSlideSpeed = 0;
     let dominantAirRatio = 0;
     this.trailSpawnAccum += FIXED_DT;
@@ -1211,6 +1435,20 @@ export class GameBattleViewModel {
           r.owner === 'P1' ? 'rgba(130, 215, 255, 0.34)' : 'rgba(255, 190, 130, 0.34)'
         );
       }
+      if (canTrail && sp > 7 && r.packetSummary.powderRatio > 0.2) {
+        const sAt = this.packetGrid.sampleAt(r.body.position.x, r.body.position.y);
+        const isChalk = sAt.powder === 2;
+        this.spawnEffect(
+          'powder_puff',
+          r.body.position.x,
+          r.body.position.y,
+          -r.body.velocity.x * 0.05,
+          -r.body.velocity.y * 0.05,
+          1.2 + r.packetSummary.powderRatio * 1.1,
+          0.42,
+          isChalk ? 'rgba(250, 232, 240, 0.55)' : 'rgba(232, 196, 108, 0.58)'
+        );
+      }
     }
 
     if (this.turnPhase === 'SIMULATING') {
@@ -1220,10 +1458,16 @@ export class GameBattleViewModel {
     }
   }
 
-  private checkFallenOwner(): Owner | null {
-    if (this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen) return 'P2';
-    if (this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen) return 'P1';
-    return null;
+  private checkBattleShouldEnd(): boolean {
+    if (this.isBattleRoyale) {
+      const p1Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen);
+      if (p1Fallen) return true;
+      const aliveCount = this.physicsWorld.rulers.filter((r) => !r.isFallen).length;
+      return aliveCount <= 1;
+    }
+    if (this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen) return true;
+    if (this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen) return true;
+    return false;
   }
 
   private spawnEffect(
@@ -1279,7 +1523,8 @@ export class GameBattleViewModel {
         iconKind: 'ruler',
         accentColor: OWNER_ACCENT[r.owner],
         targetWorld: { x: r.position3D.x, y: r.position3D.y },
-        stats5: r.spec.stats5
+        stats5: r.spec.stats5,
+        jokeDesc: r.spec.jokeDesc
       }));
       for (const o of obstacles) {
         items.push({
@@ -1288,7 +1533,8 @@ export class GameBattleViewModel {
           iconKind: 'shield',
           accentColor: '#7bf0ff',
           targetWorld: { x: o.position3D.x, y: o.position3D.y },
-          stats5: o.spec.stats5
+          stats5: o.spec.stats5,
+          jokeDesc: o.spec.jokeDesc
         });
       }
       return items;
@@ -1310,7 +1556,8 @@ export class GameBattleViewModel {
             iconKind: 'ruler',
             accentColor: OWNER_ACCENT[r.owner],
             targetWorld: { x: r.position3D.x, y: r.position3D.y },
-            stats5: r.spec.stats5
+            stats5: r.spec.stats5,
+            jokeDesc: r.spec.jokeDesc
           }
         ];
       }
@@ -1325,7 +1572,8 @@ export class GameBattleViewModel {
             iconKind: 'shield',
             accentColor: '#7bf0ff',
             targetWorld: { x: o.position3D.x, y: o.position3D.y },
-            stats5: o.spec.stats5
+            stats5: o.spec.stats5,
+            jokeDesc: o.spec.jokeDesc
           }
         ];
       }
@@ -1333,20 +1581,86 @@ export class GameBattleViewModel {
 
     const sample = this.packetGrid.sampleAt(wx, wy);
     if (sample.inside) {
+      if (sample.powder > 0) {
+        const isChalk = sample.powder === 2;
+        return [
+          {
+            id: 'h_powder',
+            title: isChalk ? '黒板消しの粉だまり' : 'こぼれたきな粉ゾーン',
+            iconKind: 'powder',
+            accentColor: isChalk ? '#f8bbd0' : '#f6c85f',
+            targetWorld: { x: wx, y: wy },
+            stats5: null,
+            jokeDesc: isChalk
+              ? '窓際でパンパン叩いた残骸。摩擦が消滅し定規がドリフトする。'
+              : '揚げパンの惨劇跡。ベアリング並みに滑るが制服に付くと終わる。'
+          }
+        ];
+      }
       if (sample.condensation > 0.24) {
-        return [{ id: 'h_wet', title: '結露水膜エリア', iconKind: 'wet', accentColor: '#7bf0ff', targetWorld: { x: wx, y: wy }, stats5: null }];
+        return [
+          {
+            id: 'h_wet',
+            title: '謎の結露水膜エリア',
+            iconKind: 'wet',
+            accentColor: '#7bf0ff',
+            targetWorld: { x: wx, y: wy },
+            stats5: null,
+            jokeDesc: '麦茶の水筒から染み出した水滴群。表面張力で定規を底面ロックする。'
+          }
+        ];
       }
       if (sample.boost) {
-        return [{ id: 'h_boost', title: '超滑走下敷き床', iconKind: 'boost', accentColor: '#58e8ff', targetWorld: { x: wx, y: wy }, stats5: null }];
+        return [
+          {
+            id: 'h_boost',
+            title: '静電気帯電・超滑走床',
+            iconKind: 'boost',
+            accentColor: '#58e8ff',
+            targetWorld: { x: wx, y: wy },
+            stats5: null,
+            jokeDesc: '頭で擦りまくった下敷きゾーン。滑るほど静電気が溜まり放電する。'
+          }
+        ];
       }
       if (sample.chem) {
-        return [{ id: 'h_chem', title: '粘着薬品スポット', iconKind: 'chem', accentColor: '#98ff65', targetWorld: { x: wx, y: wy }, stats5: null }];
+        return [
+          {
+            id: 'h_chem',
+            title: '粘着デンプン糊跡',
+            iconKind: 'chem',
+            accentColor: '#98ff65',
+            targetWorld: { x: wx, y: wy },
+            stats5: null,
+            jokeDesc: '3年前の工作授業からベタつき続ける呪いの領域。'
+          }
+        ];
       }
       if (sample.temperature > 0.68) {
-        return [{ id: 'h_sun', title: '陽だまり上昇気流', iconKind: 'thermal', accentColor: '#ffd966', targetWorld: { x: wx, y: wy }, stats5: null }];
+        return [
+          {
+            id: 'h_sun',
+            title: '西日ゴボ・熱膨張エリア',
+            iconKind: 'thermal',
+            accentColor: '#ffd966',
+            targetWorld: { x: wx, y: wy },
+            stats5: null,
+            jokeDesc: '5時間目の眠気を誘う直射日光。上昇気流とプラ定規の熱反りを誘発。'
+          }
+        ];
       }
       if (sample.roughness > 0.58) {
-        return [{ id: 'h_sc', title: '傷溝・負圧急停止', iconKind: 'scratch', accentColor: '#ff8a65', targetWorld: { x: wx, y: wy }, stats5: null }];
+        return [
+          {
+            id: 'h_sc',
+            title: '彫刻刀の彫り跡（負圧罠）',
+            iconKind: 'scratch',
+            accentColor: '#ff8a65',
+            targetWorld: { x: wx, y: wy },
+            stats5: null,
+            jokeDesc: '卒業生が彫り残した黒歴史。空気層が抜けて定規が急停止する。'
+          }
+        ];
       }
     }
 
@@ -1382,7 +1696,7 @@ export class GameBattleViewModel {
 
         const isChargingThis =
           (this.turnPhase === 'CHARGING' && r.owner === (this.route === 'HOME' ? 'P1' : this.activeActor)) ||
-          (this.turnPhase === 'CPU_CHARGING' && r.owner === 'P2');
+          (this.turnPhase === 'CPU_CHARGING' && r.owner === this.activeActor);
 
         if (isChargingThis) {
           bendRatio = this.chargeBendRatio;
@@ -1408,7 +1722,9 @@ export class GameBattleViewModel {
             airRatio: r.packetSummary.airRatio,
             isNegativeSnap: r.packetSummary.negativeSnapRatio > 0.28,
             wetRatio: r.packetSummary.wetRatio,
-            thermalLift: r.packetSummary.thermalLiftRatio
+            thermalLift: r.packetSummary.thermalLiftRatio,
+            staticRatio: r.electrostaticCharge,
+            powderRatio: r.packetSummary.powderRatio
           },
           speed: Math.hypot(r.body.velocity.x, r.body.velocity.y),
           fallAnimProgress: this.fallProgressMap.get(r.id) ?? 0
@@ -1455,10 +1771,16 @@ export class GameBattleViewModel {
     let activeAnchorWorld: Vec2 | null = null;
     let isCpuVirtualCap = false;
     let cursorWorldPos = this.pointerWorld;
+    let cursorPencilSpec = equippedPencil;
+    let cursorCapSpec = equippedCap;
 
     if (this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING') {
       const targetOwner: Owner =
-        this.turnPhase === 'CPU_CHARGING' ? 'P2' : this.route === 'HOME' ? 'P1' : this.activeActor;
+        this.turnPhase === 'CPU_CHARGING' ? this.activeActor : this.route === 'HOME' ? 'P1' : this.activeActor;
+      const actorLoadout = this.getLoadoutForOwner(targetOwner);
+      cursorPencilSpec = this.rulerRepo.getPencilSpec(actorLoadout.pencilId);
+      cursorCapSpec = this.rulerRepo.getCapSpec(actorLoadout.capId);
+
       const tr = rulersSnapshot.find((r) => r.owner === targetOwner);
       if (tr) {
         const c = Math.cos(tr.rotation3D.yaw);
@@ -1480,6 +1802,7 @@ export class GameBattleViewModel {
 
     const ruleState = this.ruleRepo.getState();
     const frames = this.replayEngine.getFrames();
+    const aliveOwners = this.physicsWorld.rulers.filter((r) => !r.isFallen).map((r) => r.owner);
 
     return {
       route: this.route,
@@ -1517,6 +1840,10 @@ export class GameBattleViewModel {
       draftState: draftSnap,
 
       isVersusMode: this.isVersusMode,
+      isBattleRoyale: this.isBattleRoyale,
+      aliveOwners,
+      royalPlacement: this.royalPlacement,
+      resultQuip: this.resultQuip,
       versusSubMode: this.versusManager.subMode,
       boardRotationRad: this.route === 'BATTLE' ? this.versusManager.getBoardRotationRad() : 0,
       p1RoundWins: this.versusManager.p1Score,
@@ -1570,8 +1897,8 @@ export class GameBattleViewModel {
         chargeRatio: this.chargeBendRatio,
         edgeProximityRatio: this.chargeEdgeProximity,
         isCpuVirtualCap,
-        pencilSpec: equippedPencil,
-        capSpec: equippedCap
+        pencilSpec: cursorPencilSpec,
+        capSpec: cursorCapSpec
       },
       effects: this.effects as ReadonlyArray<VisualEffectItem>,
       bannerProgress: this.turnPhase === 'MATCH_RESULT' ? Math.min(1, this.phaseTimerSec / 0.35) : 0

@@ -1,27 +1,12 @@
 import type { Loadout, ObstacleKind, RulerSkinId, RulerSpecId } from './StationeryCatalog';
 
-/**
- * NPC のレベルに応じた鉛筆・キャップを含むマイセットを返す
- */
-export function npcLoadout(npc: NpcCharacterDef): Loadout {
-  const l = npc.level;
-  return {
-    rulerId: npc.rulerId,
-    skinId: npc.skinId,
-    pencilId: l >= 6 ? 'pencil_rocket' : l >= 4 ? 'pencil_mech' : l >= 2 ? 'pencil_6b' : 'pencil_hb',
-    capId: l >= 7 ? 'cap_eraser_top' : l >= 5 ? 'cap_metal_bullet' : l >= 3 ? 'cap_rubber' : 'cap_clear'
-  };
-}
-
 export type AiPersonaStyle = 'balanced' | 'fortress' | 'blitz_spin' | 'sniper' | 'tank_boss';
 
-/**
- * 個性派NPCライバルキャラクター定義（プロシージャル顔アイコン属性＆思考クセ）
- */
 export interface NpcCharacterDef {
   readonly id: string;
   readonly name: string;
-  readonly level: number; // 1..8 (偏差ポイント計算の L_opponent に使用)
+  readonly tauntQuote: string;
+  readonly level: number;
   readonly persona: AiPersonaStyle;
   readonly rulerId: RulerSpecId;
   readonly skinId: RulerSkinId;
@@ -39,7 +24,8 @@ export interface NpcCharacterDef {
 export const NPC_CHARACTERS: Record<string, NpcCharacterDef> = {
   npc_rookie: {
     id: 'npc_rookie',
-    name: '隣の席のケンタ',
+    name: '宿題忘れたケンタ',
+    tauntQuote: '「ノート見せてくれたら手加減してやるよ」',
     level: 1,
     persona: 'balanced',
     rulerId: 'acrylic_15cm',
@@ -49,7 +35,8 @@ export const NPC_CHARACTERS: Record<string, NpcCharacterDef> = {
   },
   npc_class_rep: {
     id: 'npc_class_rep',
-    name: 'メガネ委員長',
+    name: '内申点ガチ勢の委員長',
+    tauntQuote: '「先生に言いつける前に机から落としてあげる」',
     level: 2,
     persona: 'fortress',
     rulerId: 'bamboo_30cm',
@@ -57,10 +44,22 @@ export const NPC_CHARACTERS: Record<string, NpcCharacterDef> = {
     preferredDraft: 'water_dropper',
     avatar: { bgHex: '#10b981', hairHex: '#1e293b', hasGlasses: true, expression: 'calm' }
   },
+  npc_comb_weirdo: {
+    id: 'npc_comb_weirdo',
+    name: '前髪命のクシ男',
+    tauntQuote: '「俺のコームに絡まったら一緒に道連れだぜ」',
+    level: 3,
+    persona: 'blitz_spin',
+    rulerId: 'plastic_comb',
+    skinId: 'skin_sticker_bomb',
+    preferredDraft: 'rolling_pencil',
+    avatar: { bgHex: '#ec4899', hairHex: '#312e81', expression: 'grin' }
+  },
   npc_triangle_ace: {
     id: 'npc_triangle_ace',
-    name: '特攻の三角使い',
-    level: 3,
+    name: '彫刻刀で机を掘る男',
+    tauntQuote: '「鋭角60度の痛み、思い知らせてやる」',
+    level: 4,
     persona: 'blitz_spin',
     rulerId: 'set_square_60',
     skinId: 'skin_sticker_bomb',
@@ -69,27 +68,19 @@ export const NPC_CHARACTERS: Record<string, NpcCharacterDef> = {
   },
   npc_speed_queen: {
     id: 'npc_speed_queen',
-    name: '下敷きスピードスター',
-    level: 4,
+    name: '静電気のサユリ',
+    tauntQuote: '「下敷きで擦った髪の毛、見たい？」',
+    level: 5,
     persona: 'sniper',
     rulerId: 'pet_shitajiki',
     skinId: 'skin_cosmic_holo',
     preferredDraft: 'boost_sheet',
     avatar: { bgHex: '#8b5cf6', hairHex: '#6d28d9', expression: 'focus' }
   },
-  npc_curve_artist: {
-    id: 'npc_curve_artist',
-    name: '魔球の分度器師',
-    level: 5,
-    persona: 'sniper',
-    rulerId: 'protractor_180',
-    skinId: 'skin_neon_yellow',
-    preferredDraft: 'rolling_pencil',
-    avatar: { bgHex: '#f59e0b', hairHex: '#78350f', hasGlasses: true, expression: 'calm' }
-  },
   npc_spin_senpai: {
     id: 'npc_spin_senpai',
-    name: '古定規の竜巻先輩',
+    name: '留年疑惑の竜巻先輩',
+    tauntQuote: '「ストーブで反らせた黄金の回転を見ろ」',
     level: 6,
     persona: 'blitz_spin',
     rulerId: 'warped_vintage',
@@ -99,17 +90,19 @@ export const NPC_CHARACTERS: Record<string, NpcCharacterDef> = {
   },
   npc_science_doc: {
     id: 'npc_science_doc',
-    name: '理科室のマッド博士',
+    name: '白衣を洗わない理科係',
+    tauntQuote: '「その薬品スポット、実は昨日の給食の汁だ」',
     level: 7,
     persona: 'fortress',
-    rulerId: 'bamboo_30cm',
-    skinId: 'skin_cosmic_holo',
+    rulerId: 'dual_alumi_draft',
+    skinId: 'skin_grid_graph',
     preferredDraft: 'water_dropper',
     avatar: { bgHex: '#14b8a6', hairHex: '#cbd5e1', hasGlasses: true, expression: 'stern' }
   },
   npc_iron_king: {
     id: 'npc_iron_king',
-    name: '重戦車アルミ大将',
+    name: '生徒会・重戦車アルミ番長',
+    tauntQuote: '「放課後の教室に、定規は一本あればいい」',
     level: 8,
     persona: 'tank_boss',
     rulerId: 'heavy_aluminum',
@@ -118,3 +111,13 @@ export const NPC_CHARACTERS: Record<string, NpcCharacterDef> = {
     avatar: { bgHex: '#eab308', hairHex: '#18181b', hasCrown: true, expression: 'stern' }
   }
 };
+
+export function npcLoadout(npc: NpcCharacterDef): Loadout {
+  const l = npc.level;
+  return {
+    rulerId: npc.rulerId,
+    skinId: npc.skinId,
+    pencilId: l >= 7 ? 'spork_school' : l >= 5 ? 'pencil_rocket' : l >= 3 ? 'pencil_mech' : 'pencil_6b',
+    capId: l >= 8 ? 'compass_needle' : l >= 6 ? 'cap_eraser_top' : l >= 4 ? 'cap_metal_bullet' : 'cap_rubber'
+  };
+}

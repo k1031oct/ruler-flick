@@ -1,5 +1,5 @@
 import * as CANNON from 'cannon-es';
-import type { ObstacleKind, ObstacleSpec, RulerSpec, Vec2, Vec3 } from '../data/StationeryCatalog';
+import type { ObstacleKind, ObstacleSpec, Owner, RulerSpec, Vec2, Vec3 } from '../data/StationeryCatalog';
 import type { StageConfig } from '../data/StageData';
 import {
   EMPTY_PACKET_RESULT,
@@ -8,9 +8,8 @@ import {
   type SpatialPacketGrid
 } from './SpatialPacketGrid';
 
-export type Owner = 'P1' | 'P2';
+export type { Owner };
 
-/** 決定論的シミュレーション用の固定タイムステップ */
 export const FIXED_DT = 1 / 60;
 const SUBSTEPS = 4;
 
@@ -25,6 +24,10 @@ export interface RulerBodyEntity {
   bendOscillationAmp: number;
   bendOscillationPhase: number;
   bendDirectionLocal: Vec2;
+  /** 静電気帯電量 (0..1, 1に達するとバチッと放電スパーク！) */
+  electrostaticCharge: number;
+  /** 陽だまり滞在による熱膨張反り量 (0..0.6) */
+  dynamicThermalWarp: number;
   isFallen: boolean;
 }
 
@@ -33,7 +36,6 @@ export interface ObstacleBodyEntity {
   readonly kind: ObstacleKind;
   readonly spec: ObstacleSpec;
   readonly owner: Owner | null;
-  /** 下敷きピース等の床パッドは剛体を持たない */
   readonly body: CANNON.Body | null;
   readonly padPose: { readonly x: number; readonly y: number; readonly yaw: number } | null;
 }
@@ -41,6 +43,7 @@ export interface ObstacleBodyEntity {
 export interface PhysicsStepEvents {
   readonly impacts: Array<{ readonly position: Vec3; readonly intensity: number; readonly triggerHitStop: boolean }>;
   readonly snapDowns: Array<{ readonly rulerId: string; readonly position: Vec3; readonly isWet: boolean }>;
+  readonly electroZaps: Array<{ readonly position: Vec3 }>;
 }
 
 export function extractEulerAndFlip(q: CANNON.Quaternion): { yaw: number; pitch: number; roll: number; isFlipped: boolean } {
@@ -74,7 +77,6 @@ function createPrismPolyhedron(localPoly: ReadonlyArray<Vec2>, halfZ: number): C
   return new CANNON.ConvexPolyhedron({ vertices, faces });
 }
 
-/** 三角クリップ（乗り上げ跳躍ランプ）: ローカル +X 方向へ高さが増すくさび形 */
 function createRampPolyhedron(a: number, b: number, h: number): CANNON.ConvexPolyhedron {
   const vertices = [
     new CANNON.Vec3(-a, -b, 0),
@@ -95,7 +97,9 @@ function createRampPolyhedron(a: number, b: number, h: number): CANNON.ConvexPol
 }
 
 /**
- * cannon-es 3D薄板物理 + テーパー潜り込み/乗り上げ + 空間パケット力統合（固定ステップ決定論）
+ * cannon-es 3D薄板物理 V2.5
+ * ・乗り上げ時の操作ロック遅延解消（10フレーム連続低速判定 ＋ 重なりZ振動減衰 ＋ 1.5sハードタイムアウト）
+ * ・両面計測ダブルテーパー潜り込み / 櫛の噛み合い道連れ回転 / 静電気吸着＆バチッと放電 / 最大4体乱戦対応
  */
 export class PhysicsWorld {
   public readonly world: CANNON.World;
@@ -108,6 +112,11 @@ export class PhysicsWorld {
   private readonly rampMat = new CANNON.Material('ramp');
   private impactCooldownMs = 0;
 
+  /** 連続低速フレーム数（10フレーム = 約0.16秒で即座に静止確定） */
+  private lowVelocityFrames = 0;
+  /** 重なり微振動等が残っている場合の経過時間（1.5秒ハードタイムアウト用） */
+  private nearRestAccumSec = 0;
+
   public constructor(
     private readonly stage: StageConfig,
     private readonly packetGrid: SpatialPacketGrid,
@@ -117,13 +126,12 @@ export class PhysicsWorld {
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     (this.world.solver as CANNON.GSSolver).iterations = 14;
 
-    // 机面の摩擦は空間パケットが制御するため cannon-es 側は極小
-    this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.deskMat, { friction: 0.002, restitution: 0.14 }));
-    this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.rulerMat, { friction: 0.08, restitution: 0.56 }));
-    this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.obstacleMat, { friction: 0.25, restitution: 0.62 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.deskMat, { friction: 0.002, restitution: 0.12 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.rulerMat, { friction: 0.14, restitution: 0.42 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.obstacleMat, { friction: 0.22, restitution: 0.68 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.rampMat, { friction: 0.02, restitution: 0.05 }));
-    this.world.addContactMaterial(new CANNON.ContactMaterial(this.deskMat, this.obstacleMat, { friction: 0.65, restitution: 0.15 }));
-    this.world.addContactMaterial(new CANNON.ContactMaterial(this.obstacleMat, this.obstacleMat, { friction: 0.4, restitution: 0.4 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.deskMat, this.obstacleMat, { friction: 0.42, restitution: 0.18 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.obstacleMat, this.obstacleMat, { friction: 0.35, restitution: 0.45 }));
 
     const deskThickness = 6.0;
     const deskBody = new CANNON.Body({ mass: 0, material: this.deskMat, position: new CANNON.Vec3(0, 0, -deskThickness * 0.5) });
@@ -132,16 +140,16 @@ export class PhysicsWorld {
   }
 
   public addRuler(id: string, owner: Owner, spec: RulerSpec, startPos: Vec2, yawRad: number): RulerBodyEntity {
-    const halfZ = Math.max(0.16, spec.thickness * 0.65);
+    const halfZ = Math.max(0.15, spec.thickness * 0.65);
     const body = new CANNON.Body({
       mass: spec.mass,
       material: this.rulerMat,
       position: new CANNON.Vec3(startPos.x, startPos.y, halfZ + 0.02),
       linearDamping: 0.03,
-      angularDamping: 0.16 * (1 - 0.6 * spec.warpedSpinBonus),
+      angularDamping: 0.16 * Math.max(0.25, 1 - 0.6 * spec.warpedSpinBonus),
       allowSleep: false
     });
-    if (spec.shapeKind === 'rect') {
+    if (spec.shapeKind === 'rect' || spec.shapeKind === 'comb') {
       body.addShape(new CANNON.Box(new CANNON.Vec3(spec.length * 0.5, spec.width * 0.5, halfZ)));
     } else {
       body.addShape(createPrismPolyhedron(spec.localPolygon, halfZ));
@@ -160,6 +168,8 @@ export class PhysicsWorld {
       bendOscillationAmp: 0,
       bendOscillationPhase: 0,
       bendDirectionLocal: { x: 0, y: 1 },
+      electrostaticCharge: 0,
+      dynamicThermalWarp: 0,
       isFallen: false
     };
     this.rulers.push(entity);
@@ -177,20 +187,18 @@ export class PhysicsWorld {
     const body = new CANNON.Body({
       mass: Math.max(0, spec.mass),
       material: spec.colliderType === 'ramp' ? this.rampMat : this.obstacleMat,
-      linearDamping: isRolling ? 0.12 : 0.6,
-      angularDamping: isRolling ? 0.08 : 0.7
+      linearDamping: isRolling ? 0.12 : 0.48,
+      angularDamping: isRolling ? 0.08 : 0.62
     });
 
     const h = spec.heightZ;
     if (spec.colliderType === 'cylinder_z') {
-      // cannon-es の Cylinder は Y 軸方向のため X 軸 +90° 回転で Z 軸へ立てる
       const r = spec.radius ?? 1.5;
       const q = new CANNON.Quaternion();
       q.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), Math.PI / 2);
       body.addShape(new CANNON.Cylinder(r, r, h, 16), new CANNON.Vec3(0, 0, 0), q);
       body.position.set(pos.x, pos.y, h * 0.5 + 0.02);
     } else if (spec.colliderType === 'cylinder_x') {
-      // 転がる丸鉛筆: Z 軸 −90° 回転で軸をローカル X へ寝かせる
       const r = spec.radius ?? 0.55;
       const len = spec.sizeX ?? 10;
       const q = new CANNON.Quaternion();
@@ -212,7 +220,6 @@ export class PhysicsWorld {
     return ent;
   }
 
-  /** 風を遮る立体障害物（結露ゾーンの発生源）の一覧 */
   public getShadowSources(): ObstacleShadowSource[] {
     const out: ObstacleShadowSource[] = [];
     for (const o of this.obstacles) {
@@ -224,9 +231,11 @@ export class PhysicsWorld {
     return out;
   }
 
-  /**
-   * 縁越えスナップの弾性解放インパルスを印加する
-   */
+  public resetSettlementTrackers(): void {
+    this.lowVelocityFrames = 0;
+    this.nearRestAccumSec = 0;
+  }
+
   public applyEdgeSnapImpulse(
     rulerId: string,
     anchorLocal: Vec2,
@@ -237,10 +246,13 @@ export class PhysicsWorld {
     const entity = this.rulers.find((r) => r.id === rulerId);
     if (!entity) return;
 
+    this.resetSettlementTrackers();
+
     const { body, spec } = entity;
-    const clampedPower = Math.max(0.06, Math.min(1.3, chargePower));
+    const clampedPower = Math.max(0.06, Math.min(1.4, chargePower));
     const powerScale = modifiers.powerScale ?? 1.0;
-    const spinScale = (modifiers.spinTorqueScale ?? 1.0) * (1 + spec.warpedSpinBonus * 0.5);
+    const totalWarp = Math.min(1.0, spec.warpedSpinBonus + entity.dynamicThermalWarp);
+    const spinScale = (modifiers.spinTorqueScale ?? 1.0) * (1 + totalWarp * 0.65);
     const hopScale = modifiers.hopZScale ?? 1.0;
 
     const whipBonus = 1.0 + (1.15 - Math.min(1.15, spec.stiffness)) * 0.42;
@@ -265,11 +277,8 @@ export class PhysicsWorld {
     entity.bendOscillationPhase = 0;
   }
 
-  /**
-   * 固定 1/60 秒ステップ（4サブステップ）で空間環境と3D剛体を進める
-   */
   public stepFixed(): PhysicsStepEvents {
-    const events: PhysicsStepEvents = { impacts: [], snapDowns: [] };
+    const events: PhysicsStepEvents = { impacts: [], snapDowns: [], electroZaps: [] };
     const dt = FIXED_DT;
     this.impactCooldownMs = Math.max(0, this.impactCooldownMs - dt * 1000);
 
@@ -280,6 +289,7 @@ export class PhysicsWorld {
 
     for (let s = 0; s < SUBSTEPS; s++) {
       for (const entity of this.rulers) {
+        if (entity.isFallen) continue;
         const { body, spec } = entity;
         const { yaw, pitch, roll } = extractEulerAndFlip(body.quaternion);
         const result = this.packetGrid.integrateRulerForces(
@@ -290,6 +300,7 @@ export class PhysicsWorld {
           roll,
           { x: body.velocity.x, y: body.velocity.y, z: body.velocity.z },
           body.angularVelocity.z,
+          entity.dynamicThermalWarp,
           subDt
         );
         body.force.x += result.force.x;
@@ -298,9 +309,19 @@ export class PhysicsWorld {
         body.torque.x += result.torque.x * 0.35;
         body.torque.y += result.torque.y * 0.35;
         body.torque.z += result.torque.z;
+
+        // 静電気蓄積＆熱膨張反りの時間発展
+        entity.electrostaticCharge = Math.min(1.05, entity.electrostaticCharge + result.staticGain);
+        if (result.thermalLiftRatio > 0.25 && spec.staticSensitivity > 0.2) {
+          entity.dynamicThermalWarp = Math.min(0.55, entity.dynamicThermalWarp + 0.08 * subDt);
+        } else {
+          entity.dynamicThermalWarp = Math.max(0, entity.dynamicThermalWarp - 0.015 * subDt);
+        }
+
         if (s === SUBSTEPS - 1) entity.packetSummary = result;
       }
-      this.applyTaperWedgeInteraction(subDt, events);
+
+      this.applyPairwiseInteractionsAndStackDamping(subDt, events);
       this.world.step(subDt);
     }
 
@@ -313,6 +334,24 @@ export class PhysicsWorld {
       const speed = Math.hypot(body.velocity.x, body.velocity.y);
       const summary = entity.packetSummary;
       const pos = { x: body.position.x, y: body.position.y, z: body.position.z };
+
+      // 静電気バチッと放電トリガー！
+      if (entity.electrostaticCharge >= 1.0 && !entity.isFallen) {
+        entity.electrostaticCharge = 0;
+        this.packetGrid.clearStaticAt(pos.x, pos.y, 10.0);
+        events.electroZaps.push({ position: pos });
+        // 周囲の他定規に静電気反発ショックを与える
+        for (const other of this.rulers) {
+          if (other === entity || other.isFallen) continue;
+          const dx = other.body.position.x - pos.x;
+          const dy = other.body.position.y - pos.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 0.1 && dist < 18.0) {
+            const shock = ((18.0 - dist) / 18.0) * 16.0;
+            other.body.applyImpulse(new CANNON.Vec3((dx / dist) * shock, (dy / dist) * shock, 2.0));
+          }
+        }
+      }
 
       if (entity.prevAirRatio > 0.42 && summary.airRatio < 0.15 && summary.negativeSnapRatio > 0.25 && speed > 4.0) {
         events.snapDowns.push({ rulerId: entity.id, position: pos, isWet: false });
@@ -339,7 +378,6 @@ export class PhysicsWorld {
 
       if (entity.isFallen) continue;
 
-      // 落下判定：重心落下（COM）または一部接触アウト（EDGE_TOUCH）
       const comOut = Math.abs(pos.x) > hw + 0.35 || Math.abs(pos.y) > hh + 0.35;
       if (comOut && pos.z < -0.55) {
         entity.isFallen = true;
@@ -358,70 +396,161 @@ export class PhysicsWorld {
       }
     }
 
+    // --- 【最優先バグ修正 1.1】静止判定カウンタ更新 ---
+    this.updateSettlementState(dt);
+
     return events;
   }
 
-  private applyTaperWedgeInteraction(subDt: number, events: PhysicsStepEvents): void {
-    if (this.rulers.length < 2) return;
-    const a = this.rulers[0];
-    const b = this.rulers[1];
+  /**
+   * 全定規ペア（最大4体混戦対応）のダブルテーパー潜り込み・櫛の噛み合いスピン・静電気引力・乗り上げ微振動減衰
+   */
+  private applyPairwiseInteractionsAndStackDamping(subDt: number, events: PhysicsStepEvents): void {
+    const n = this.rulers.length;
+    if (n < 2) return;
 
-    let contactPoint: Vec3 | null = null;
-    for (const eq of this.world.contacts) {
-      if ((eq.bi === a.body && eq.bj === b.body) || (eq.bi === b.body && eq.bj === a.body)) {
-        contactPoint = { x: eq.bi.position.x + eq.ri.x, y: eq.bi.position.y + eq.ri.y, z: eq.bi.position.z + eq.ri.z };
-        break;
+    for (let i = 0; i < n; i++) {
+      const a = this.rulers[i];
+      if (a.isFallen) continue;
+      for (let j = i + 1; j < n; j++) {
+        const b = this.rulers[j];
+        if (b.isFallen) continue;
+
+        // 静電気引力（帯電している定規が近くの軽い定規を引き寄せる）
+        const chargeSum = a.electrostaticCharge + b.electrostaticCharge;
+        if (chargeSum > 0.45) {
+          const dx = b.body.position.x - a.body.position.x;
+          const dy = b.body.position.y - a.body.position.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 2.5 && d < 16.0) {
+            const pull = chargeSum * 9.5 * (1 - d / 16.0);
+            a.body.force.x += (dx / d) * pull;
+            a.body.force.y += (dy / d) * pull;
+            b.body.force.x -= (dx / d) * pull;
+            b.body.force.y -= (dy / d) * pull;
+          }
+        }
+
+        // 接触検査
+        let contactPoint: Vec3 | null = null;
+        for (const eq of this.world.contacts) {
+          if ((eq.bi === a.body && eq.bj === b.body) || (eq.bi === b.body && eq.bj === a.body)) {
+            contactPoint = {
+              x: eq.bi.position.x + eq.ri.x,
+              y: eq.bi.position.y + eq.ri.y,
+              z: eq.bi.position.z + eq.ri.z
+            };
+            break;
+          }
+        }
+        if (!contactPoint) continue;
+
+        const relSpeed = Math.hypot(a.body.velocity.x - b.body.velocity.x, a.body.velocity.y - b.body.velocity.y);
+
+        // 【バグ修正 1.1】上下重なり接触（Stacking Contact）時のZバウンス微振動を強力にダンピング減衰！
+        if (relSpeed < 6.0 && Math.abs(a.body.position.z - b.body.position.z) > 0.12) {
+          a.body.velocity.z *= 0.62;
+          b.body.velocity.z *= 0.62;
+          a.body.angularVelocity.x *= 0.72;
+          a.body.angularVelocity.y *= 0.72;
+          b.body.angularVelocity.x *= 0.72;
+          b.body.angularVelocity.y *= 0.72;
+        }
+
+        if (relSpeed < 10.0) continue;
+
+        const speedA = Math.hypot(a.body.velocity.x, a.body.velocity.y);
+        const speedB = Math.hypot(b.body.velocity.x, b.body.velocity.y);
+        const attacker = speedA >= speedB ? a : b;
+        const defender = speedA >= speedB ? b : a;
+        const attackerSpeed = Math.max(1, Math.max(speedA, speedB));
+
+        // プラスチックの薄い櫛（isCombTeeth）：歯が相手のエッジに噛み合って双方に異常な道連れスピンを誘発！
+        if (a.spec.isCombTeeth || b.spec.isCombTeeth) {
+          const spinKick = Math.min(22.0, relSpeed * 0.34);
+          a.body.angularVelocity.z += spinKick;
+          b.body.angularVelocity.z -= spinKick * 1.15;
+        }
+
+        // 両側計測面（ダブルテーパー isDualBevel）は向きを問わずウェッジ潜り込み効率が 1.35倍！
+        const dualBonus = attacker.spec.isDualBevel ? 1.35 : 1.0;
+        const zDiff = attacker.body.position.z - defender.body.position.z;
+        const wedgePower = Math.min(54.0, relSpeed * 0.54) * attacker.spec.taperSharpness * dualBonus;
+
+        if (zDiff > 0.09 || attacker.packetSummary.thermalLiftRatio > 0.3) {
+          attacker.body.velocity.z = Math.max(attacker.body.velocity.z, wedgePower * 0.42);
+          defender.body.velocity.z -= wedgePower * 0.12 * subDt * 60;
+        } else {
+          defender.body.velocity.z = Math.max(defender.body.velocity.z, wedgePower * 0.50);
+          attacker.body.position.z = Math.max(0.14, attacker.body.position.z - 0.02);
+          if (relSpeed > 48.0) {
+            const dirX = attacker.body.velocity.x / attackerSpeed;
+            const dirY = attacker.body.velocity.y / attackerSpeed;
+            defender.body.angularVelocity.x += -dirY * (relSpeed * 0.11);
+            defender.body.angularVelocity.y += dirX * (relSpeed * 0.11);
+          }
+        }
+
+        if (this.impactCooldownMs <= 0 && relSpeed > 15.0) {
+          const intensity = Math.min(1.0, relSpeed / 82.0);
+          events.impacts.push({ position: contactPoint, intensity, triggerHitStop: intensity > 0.42 });
+          this.impactCooldownMs = 80;
+        }
       }
     }
-    if (!contactPoint) return;
+  }
 
-    const relSpeed = Math.hypot(a.body.velocity.x - b.body.velocity.x, a.body.velocity.y - b.body.velocity.y);
-    if (relSpeed < 12.0) return;
+  /**
+   * 【最優先バグ修正 1.1】
+   * 1) 並進速度 < ε_v かつ 角速度 < ε_ω が連続 10フレーム（約0.16秒）続いたら即座に静止確定（Z座標条件は廃止！）
+   * 2) 準静止（重なり微振動など、並進速度 < 5.0 cm/s）が 1.5秒続いた場合はハードタイムアウトで微小速度を完全ゼロ化して即移行
+   */
+  private updateSettlementState(dt: number): void {
+    let maxLinSpeed = 0;
+    let maxAngSpeed = 0;
 
-    const speedA = Math.hypot(a.body.velocity.x, a.body.velocity.y);
-    const speedB = Math.hypot(b.body.velocity.x, b.body.velocity.y);
-    const attacker = speedA >= speedB ? a : b;
-    const defender = speedA >= speedB ? b : a;
-    const attackerSpeed = Math.max(1, Math.max(speedA, speedB));
+    for (const r of this.rulers) {
+      if (r.isFallen) continue;
+      // 机外へ落下途中のボディはまだ確定させない
+      const hw = this.stage.deskWidth * 0.5 + 0.35;
+      const hh = this.stage.deskHeight * 0.5 + 0.35;
+      if ((Math.abs(r.body.position.x) > hw || Math.abs(r.body.position.y) > hh) && r.body.position.z > -0.55) {
+        maxLinSpeed = Math.max(maxLinSpeed, 10.0);
+        continue;
+      }
+      maxLinSpeed = Math.max(maxLinSpeed, r.body.velocity.length());
+      maxAngSpeed = Math.max(maxAngSpeed, r.body.angularVelocity.length());
+    }
 
-    const zDiff = attacker.body.position.z - defender.body.position.z;
-    const wedgePower = Math.min(48.0, relSpeed * 0.52) * attacker.spec.taperSharpness;
+    for (const o of this.obstacles) {
+      if (o.body && o.spec.mass > 0 && o.body.position.z > -1) {
+        maxLinSpeed = Math.max(maxLinSpeed, o.body.velocity.length());
+      }
+    }
 
-    if (zDiff > 0.08 || attacker.packetSummary.thermalLiftRatio > 0.3) {
-      attacker.body.velocity.z = Math.max(attacker.body.velocity.z, wedgePower * 0.42);
-      defender.body.velocity.z -= wedgePower * 0.12 * subDt * 60;
+    if (maxLinSpeed < 1.35 && maxAngSpeed < 0.85) {
+      this.lowVelocityFrames++;
     } else {
-      defender.body.velocity.z = Math.max(defender.body.velocity.z, wedgePower * 0.48);
-      attacker.body.position.z = Math.max(0.14, attacker.body.position.z - 0.02);
-      if (relSpeed > 52.0) {
-        const dirX = attacker.body.velocity.x / attackerSpeed;
-        const dirY = attacker.body.velocity.y / attackerSpeed;
-        defender.body.angularVelocity.x += -dirY * (relSpeed * 0.11);
-        defender.body.angularVelocity.y += dirX * (relSpeed * 0.11);
-      }
+      this.lowVelocityFrames = 0;
     }
 
-    if (this.impactCooldownMs <= 0 && relSpeed > 15.0) {
-      const intensity = Math.min(1.0, relSpeed / 82.0);
-      events.impacts.push({ position: contactPoint, intensity, triggerHitStop: intensity > 0.42 });
-      this.impactCooldownMs = 80;
+    if (maxLinSpeed < 5.5) {
+      this.nearRestAccumSec += dt;
+      if (this.nearRestAccumSec >= 1.5) {
+        // 1.5秒ハードタイムアウト：重なり微振動を強制ゼロクリアして即時静止確定！
+        for (const r of this.rulers) {
+          if (r.isFallen) continue;
+          r.body.velocity.set(0, 0, 0);
+          r.body.angularVelocity.set(0, 0, 0);
+        }
+        this.lowVelocityFrames = 10;
+      }
+    } else {
+      this.nearRestAccumSec = 0;
     }
   }
 
   public areAllBodiesSettled(): boolean {
-    for (const r of this.rulers) {
-      if (r.isFallen) continue;
-      if (
-        r.body.velocity.lengthSquared() > 0.55 ||
-        r.body.angularVelocity.lengthSquared() > 0.25 ||
-        r.body.position.z > r.spec.thickness * 1.8
-      ) {
-        return false;
-      }
-    }
-    for (const o of this.obstacles) {
-      if (o.body && o.spec.mass > 0 && o.body.position.z > -1 && o.body.velocity.lengthSquared() > 0.5) return false;
-    }
-    return true;
+    return this.lowVelocityFrames >= 10;
   }
 }

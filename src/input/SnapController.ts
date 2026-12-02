@@ -17,6 +17,7 @@ export type UiActionPayload =
   | { readonly type: 'BUY_OR_EQUIP'; readonly category: StationeryCategory; readonly itemId: string }
   | { readonly type: 'SELECT_SOLO_STAGE'; readonly stageNumber: number }
   | { readonly type: 'START_VERSUS'; readonly subMode: VersusSubMode }
+  | { readonly type: 'START_ROYAL' }
   | { readonly type: 'P2P_CREATE_ROOM' }
   | { readonly type: 'P2P_JOIN_PIN_PROMPT' }
   | { readonly type: 'P2P_COPY_OFFER' }

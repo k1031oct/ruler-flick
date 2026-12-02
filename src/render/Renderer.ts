@@ -1,5 +1,5 @@
 import type { SpatialPacketGrid } from '../core/SpatialPacketGrid';
-import type { Vec2 } from '../data/StationeryCatalog';
+import { OWNER_ACCENT, type Vec2 } from '../data/StationeryCatalog';
 import type { StageConfig } from '../data/StageData';
 import type { UiActionPayload, ViewportCoordinateMapper } from '../input/SnapController';
 import { HomeScreen } from '../screens/HomeScreen';
@@ -30,7 +30,8 @@ interface UiHitRegion {
 }
 
 /**
- * 真俯瞰 2.5D プロシージャルベクター描画エンジン Master V2.0 (HTML5 Canvas 2D)
+ * 真俯瞰 2.5D プロシージャルベクター描画エンジン V2.5
+ * 立体シェーディング六角鉛筆・カオス文具・彫刻刀リアル傷・窓枠ゴボ斜光・屈折結露水滴・同心円パワーサークル対応
  */
 export class Renderer implements ViewportCoordinateMapper {
   private readonly ctx: CanvasRenderingContext2D;
@@ -161,7 +162,6 @@ export class Renderer implements ViewportCoordinateMapper {
       this.cachedGridUid = state.packetGrid.uid;
     }
 
-    // 研究モード開通中はシークカーソル位置の定規スナップショットへ差し替えて投影
     const projectedRulers = this.resolveDisplayedRulers(state);
 
     ctx.save();
@@ -177,10 +177,10 @@ export class Renderer implements ViewportCoordinateMapper {
       }
     }
 
-    // 3. 机本体（180度対面回転に追従）
+    // 3. 机本体
     this.drawDeskBody(ctx, state.stageConfig);
 
-    // 4. 机上面の環境パケット動的描画（結露・陽だまり・横風・下敷きブースト・薬品スポット・ドラフトゾーン）
+    // 4. 机上面の環境パケット動的描画（結露クラスター・窓枠ゴボ陽だまり・横風・下敷きブースト・ドラフトゾーン）
     ctx.save();
     this.clipToDeskBounds(ctx, state.stageConfig);
     this.drawSpecialPadsAndZones(ctx, state);
@@ -198,23 +198,27 @@ export class Renderer implements ViewportCoordinateMapper {
     }
     ctx.restore();
 
-    // 5. エフェクト背面
+    // 5. エフェクト背面（エアトレイル・負圧リング・コンパス引っ掻き傷・粉煙）
     this.drawEffects(ctx, state, 'under');
 
     // 6. Zソート済みの定規＆立体障害物
     this.drawSortedEntitiesOnDesk(ctx, projectedRulers, state.obstacles);
 
-    // 7. エフェクト前面
+    // 7. エフェクト前面（衝突火花・水飛沫・静電気放電稲妻）
     this.drawEffects(ctx, state, 'over');
 
-    // 8. 押し付けテンションライン / キーボード補助照準ガイド
+    // 8. 同心円パワーサークル・臨界リミットリング・テンションガイド
     if (state.activeModal === 'NONE' && (state.route === 'HOME' || state.route === 'BATTLE')) {
       this.drawTensionGuide(ctx, state.cursorState);
       this.drawKeyboardAimGuide(ctx, state, projectedRulers);
     }
 
-    // 9. フローティングスペックカード（定規・障害物・空間ギミック長押し/ホバー）
-    if (state.activeCallouts.length > 0 && state.activeModal === 'NONE' && (state.route === 'HOME' || state.route === 'BATTLE')) {
+    // 9. フローティングスペック＆ブラックジョーク解説カード
+    if (
+      state.activeCallouts.length > 0 &&
+      state.activeModal === 'NONE' &&
+      (state.route === 'HOME' || state.route === 'BATTLE')
+    ) {
       this.tutorialOverlay.drawFloatingCallouts(
         ctx,
         state.activeCallouts,
@@ -243,7 +247,7 @@ export class Renderer implements ViewportCoordinateMapper {
       this.drawBattleHudAndOverlays(ctx, state);
     }
 
-    // 11. モーダルオーバーレイ（文字ゼロモーション図解 / ライブラリ＆ショップ / ルール設定 / 研究モード）
+    // 11. モーダルオーバーレイ（文字ゼロモーション図解 / 購買部 / ルール設定 / 研究モード）
     if (state.activeModal === 'TUTORIAL') {
       this.tutorialOverlay.drawModal(
         ctx,
@@ -266,7 +270,7 @@ export class Renderer implements ViewportCoordinateMapper {
       this.drawStatusToast(ctx, state.statusToast.text, state.statusToast.ageSec);
     }
 
-    // 13. 最前面：マイセット装備反映「鉛筆 ＋ えんぴつキャップ」カスタムカーソル
+    // 13. 最前面：立体シェーディング六角鉛筆 / カオス弾き棒 ＋ キャップカーソル
     this.drawPencilCapCursor(ctx, state.cursorState, state.activeModal !== 'NONE');
 
     ctx.restore();
@@ -295,7 +299,7 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   // =========================================================================
-  // 机・環境レイヤー・ドラフト配置・バトル HUD 描画
+  // 机・彫刻刀のリアル彫り跡・きな粉/チョーク粉・環境レイヤー描画
   // =========================================================================
 
   private bakeDeskSurface(stage: StageConfig, grid: SpatialPacketGrid): void {
@@ -315,6 +319,10 @@ export class Renderer implements ViewportCoordinateMapper {
       grad.addColorStop(0, '#2c3a42');
       grad.addColorStop(0.5, '#243138');
       grad.addColorStop(1, '#1a242a');
+    } else if (stage.theme === 'window') {
+      grad.addColorStop(0, '#c89b68');
+      grad.addColorStop(0.5, '#b88954');
+      grad.addColorStop(1, '#9d6f3c');
     } else if (stage.theme === 'sunbeam') {
       grad.addColorStop(0, '#ca864c');
       grad.addColorStop(1, '#98592a');
@@ -336,7 +344,6 @@ export class Renderer implements ViewportCoordinateMapper {
         octx.stroke();
       }
     } else if (stage.theme === 'lab') {
-      // 理科室実験台・製図板の方眼目盛りライン
       octx.strokeStyle = 'rgba(130, 210, 230, 0.08)';
       octx.lineWidth = 1;
       const step = Math.max(12, Math.round(4 * this.pxPerCm));
@@ -367,6 +374,7 @@ export class Renderer implements ViewportCoordinateMapper {
       }
     }
 
+    // 薬品粘着・ワックスツヤ・きな粉(1)/チョーク粉(2)だまりの焼き込み
     const cellW = wPx / grid.cols;
     const cellH = hPx / grid.rows;
     for (let r = 0; r < grid.rows; r += 2) {
@@ -375,29 +383,103 @@ export class Renderer implements ViewportCoordinateMapper {
         const px = c * cellW;
         const py = (grid.rows - 1 - r) * cellH;
         if (grid.chemMask[idx] === 1) {
-          octx.fillStyle = 'rgba(148, 255, 96, 0.26)';
+          octx.fillStyle = 'rgba(185, 248, 135, 0.24)';
           octx.fillRect(px, py, cellW * 2.1, cellH * 2.1);
         } else if (grid.gloss[idx] > 0.78) {
           octx.fillStyle = `rgba(255, 255, 255, ${(grid.gloss[idx] - 0.74) * 0.22})`;
           octx.fillRect(px, py, cellW * 2.1, cellH * 2.1);
         }
+
+        const powKind = grid.powderMask[idx];
+        if (powKind > 0) {
+          const isChalk = powKind === 2;
+          octx.fillStyle = isChalk ? 'rgba(252, 236, 242, 0.44)' : 'rgba(226, 186, 92, 0.48)';
+          octx.beginPath();
+          octx.arc(px + cellW, py + cellH, cellW * 1.8, 0, Math.PI * 2);
+          octx.fill();
+
+          if ((r * 13 + c * 29) % 7 === 0) {
+            octx.fillStyle = isChalk ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 230, 150, 0.72)';
+            octx.fillRect(px + (c % 3), py + (r % 3), 2.2, 2.2);
+          }
+        }
       }
     }
 
-    for (const sc of stage.scratches) {
+    // 【V2.5 刷新】彫刻刀（三角刀・丸刀）のリアルな木彫りV字溝・露出木肌エッジ・削り節・落書き刻印
+    stage.scratches.forEach((sc, sIdx) => {
       const sx = (sc.start.x + stage.deskWidth * 0.5) * this.pxPerCm;
       const sy = (stage.deskHeight * 0.5 - sc.start.y) * this.pxPerCm;
       const ex = (sc.end.x + stage.deskWidth * 0.5) * this.pxPerCm;
       const ey = (stage.deskHeight * 0.5 - sc.end.y) * this.pxPerCm;
 
-      octx.lineCap = 'round';
-      octx.strokeStyle = stage.theme === 'steel' ? 'rgba(52, 62, 76, 0.8)' : 'rgba(64, 36, 14, 0.82)';
-      octx.lineWidth = Math.max(2.5, sc.width * this.pxPerCm * 0.65);
+      const dx = ex - sx;
+      const dy = ey - sy;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const grooveW = Math.max(2.6, sc.width * this.pxPerCm * 0.62);
+      const isMetal = stage.theme === 'steel' || stage.theme === 'lab';
+
+      octx.save();
+      octx.lineCap = 'butt';
+
+      // 1) 彫り起こされた下側エッジの明るい生木（または金属バリ）ハイライト
+      octx.strokeStyle = isMetal ? 'rgba(235, 246, 255, 0.68)' : 'rgba(246, 214, 162, 0.78)';
+      octx.lineWidth = grooveW * 0.85;
       octx.beginPath();
-      octx.moveTo(sx, sy);
-      octx.lineTo(ex, ey);
+      const midX = (sx + ex) * 0.5 + nx * 1.8;
+      const midY = (sy + ey) * 0.5 + ny * 1.8;
+      octx.moveTo(sx + nx * 1.1, sy + ny * 1.1);
+      octx.quadraticCurveTo(midX, midY, ex + nx * 1.1, ey + ny * 1.1);
       octx.stroke();
-    }
+
+      // 2) 三角刀・丸刀のテーパーV字深溝（両端が細く中央が深い手彫りストローク）
+      const segs = 12;
+      for (let i = 0; i < segs; i++) {
+        const t0 = i / segs;
+        const t1 = (i + 1) / segs;
+        const taper = Math.sin(((t0 + t1) * 0.5) * Math.PI);
+        const p0x = sx + dx * t0 + Math.sin(t0 * 19 + sIdx) * 0.6;
+        const p0y = sy + dy * t0 + Math.cos(t0 * 17 + sIdx) * 0.6;
+        const p1x = sx + dx * t1 + Math.sin(t1 * 19 + sIdx) * 0.6;
+        const p1y = sy + dy * t1 + Math.cos(t1 * 17 + sIdx) * 0.6;
+
+        octx.strokeStyle = isMetal ? 'rgba(34, 42, 54, 0.88)' : 'rgba(58, 30, 10, 0.88)';
+        octx.lineWidth = Math.max(1.2, grooveW * (0.35 + 0.72 * taper));
+        octx.beginPath();
+        octx.moveTo(p0x, p0y);
+        octx.lineTo(p1x, p1y);
+        octx.stroke();
+      }
+
+      // 3) 彫り終端の木屑ささくれチップ
+      if (!isMetal) {
+        octx.fillStyle = 'rgba(248, 224, 178, 0.85)';
+        for (let k = 0; k < 3; k++) {
+          const ang = sIdx * 1.7 + k * 2.1;
+          octx.fillRect(ex + Math.cos(ang) * 3.5, ey + Math.sin(ang) * 3.5, 2.0, 1.5);
+        }
+      }
+
+      // 4) 卒業生の黒歴史イニシャル・相合傘のミニ彫刻ディテール
+      if (sc.carvingStyle === 'initials' && !isMetal) {
+        const ux = sx + dx * 0.5 + nx * (grooveW + 9);
+        const uy = sy + dy * 0.5 + ny * (grooveW + 9);
+        octx.strokeStyle = 'rgba(72, 38, 14, 0.65)';
+        octx.lineWidth = 1.3;
+        octx.beginPath();
+        octx.moveTo(ux - 7, uy + 2);
+        octx.lineTo(ux, uy - 6);
+        octx.lineTo(ux + 7, uy + 2);
+        octx.closePath();
+        octx.moveTo(ux, uy - 6);
+        octx.lineTo(ux, uy + 9);
+        octx.stroke();
+      }
+
+      octx.restore();
+    });
 
     this.deskSurfaceCanvas = off;
   }
@@ -468,7 +550,6 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   private drawSpecialPadsAndZones(ctx: CanvasRenderingContext2D, state: GameBattleUiState): void {
-    // ドラフト配置フェーズ中の自陣 Deploy Zone ハイライト表示
     if (state.turnPhase === 'SETUP_DRAFT' && state.draftState.active) {
       const drawer = state.draftState.currentDrawer;
       const hw = state.stageConfig.deskWidth * 0.5 - 4.5;
@@ -493,7 +574,6 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.restore();
     }
 
-    // 下敷きピース（超滑走ブースト床）の描画
     for (const obs of state.obstacles) {
       if (obs.kind !== 'boost_sheet') continue;
       const scr = this.worldToScreen(obs.position3D.x, obs.position3D.y);
@@ -512,6 +592,9 @@ export class Renderer implements ViewportCoordinateMapper {
     }
   }
 
+  /**
+   * 【V2.5 刷新】リアルな屈折水滴クラスター＆水膜にじみ結露描画
+   */
   private drawDynamicCondensationLayer(ctx: CanvasRenderingContext2D, grid: SpatialPacketGrid): void {
     const cellPx = grid.cellSize * this.pxPerCm;
     for (let r = 0; r < grid.rows; r += 2) {
@@ -523,22 +606,50 @@ export class Renderer implements ViewportCoordinateMapper {
         const wx = -grid.halfW + (c + 0.5) * grid.cellSize;
         const scr = this.worldToScreen(wx, wy);
 
-        ctx.fillStyle = `rgba(120, 208, 245, ${film * 0.22})`;
-        ctx.fillRect(scr.x - cellPx, scr.y - cellPx, cellPx * 2.1, cellPx * 2.1);
+        // 薄い濡れ色ベースフィルム
+        ctx.fillStyle = `rgba(88, 178, 224, ${film * 0.16})`;
+        ctx.beginPath();
+        ctx.arc(scr.x, scr.y, cellPx * 1.45, 0, Math.PI * 2);
+        ctx.fill();
 
-        if ((r * 17 + c * 31) % 5 === 0 && film > 0.26) {
-          const dropR = Math.max(1.4, film * cellPx * 0.62);
-          ctx.fillStyle = `rgba(175, 235, 255, ${0.35 + film * 0.42})`;
+        // 大小不揃いの有機的屈折水滴粒（外縁暗リム＋下部コースティクス集光＋左上スペキュラ）
+        const hash = (r * 37 + c * 73) % 11;
+        if (hash < 4 && film > 0.25) {
+          const jx = ((r * 19 + c * 11) % 7 - 3) * 0.22 * cellPx;
+          const jy = ((r * 23 + c * 17) % 7 - 3) * 0.22 * cellPx;
+          const dx = scr.x + jx;
+          const dy = scr.y + jy;
+          const dropR = Math.max(1.8, (0.35 + (hash % 3) * 0.26) * film * cellPx * 0.95);
+
+          // 屈折暗リム
+          ctx.fillStyle = `rgba(18, 62, 96, ${0.26 + film * 0.25})`;
           ctx.beginPath();
-          ctx.arc(scr.x, scr.y, dropR, 0, Math.PI * 2);
+          ctx.arc(dx + 0.6, dy + 0.9, dropR * 1.06, 0, Math.PI * 2);
           ctx.fill();
+
+          // 水滴本体＋右下集光コースティクス
+          ctx.fillStyle = `rgba(175, 238, 255, ${0.38 + film * 0.36})`;
+          ctx.beginPath();
+          ctx.arc(dx, dy, dropR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 左上の鋭い白反射ハイライト
+          if (dropR >= 2.2) {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+            ctx.beginPath();
+            ctx.arc(dx - dropR * 0.34, dy - dropR * 0.34, Math.max(0.9, dropR * 0.28), 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
     }
   }
 
+  /**
+   * 【V2.5 刷新】教室窓サッシ枠の斜光ゴボ（台形投影）＋ 光の中を舞う埃粒子（ダストモート）
+   */
   private drawSunbeamThermalLayer(ctx: CanvasRenderingContext2D, stage: StageConfig): void {
-    for (const sun of stage.sunbeams) {
+    stage.sunbeams.forEach((sun, sIdx) => {
       const scr = this.worldToScreen(sun.center.x, sun.center.y);
       const rx = sun.radiusX * this.pxPerCm;
       const ry = sun.radiusY * this.pxPerCm;
@@ -546,17 +657,59 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.save();
       ctx.translate(scr.x, scr.y);
       ctx.rotate(-sun.angleRad - this.boardRotRad);
-      ctx.scale(1, ry / Math.max(1, rx));
 
-      const g = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx * 1.15);
-      g.addColorStop(0, `rgba(255, 244, 185, ${0.34 * sun.intensity})`);
-      g.addColorStop(1, 'rgba(255, 210, 100, 0)');
-      ctx.fillStyle = g;
+      // 窓ガラス4分割（2x2ペイン）の斜め平行四辺形ゴボ投影
+      const skew = rx * 0.28;
+      const sashGap = Math.max(4, rx * 0.09);
+      const paneW = rx - sashGap * 0.5;
+      const paneH = ry - sashGap * 0.5;
+
+      const beamGrad = ctx.createLinearGradient(-rx, -ry, rx, ry);
+      beamGrad.addColorStop(0, `rgba(255, 246, 196, ${0.28 * sun.intensity})`);
+      beamGrad.addColorStop(0.6, `rgba(255, 232, 152, ${0.21 * sun.intensity})`);
+      beamGrad.addColorStop(1, `rgba(255, 210, 110, ${0.06 * sun.intensity})`);
+      ctx.fillStyle = beamGrad;
+
+      for (const pxSign of [-1, 1]) {
+        for (const pySign of [-1, 1]) {
+          const x0 = pxSign < 0 ? -rx : sashGap * 0.5;
+          const y0 = pySign < 0 ? -ry : sashGap * 0.5;
+          const skTop = (y0 / ry) * skew;
+          const skBot = ((y0 + paneH) / ry) * skew;
+
+          ctx.beginPath();
+          ctx.moveTo(x0 + skTop, y0);
+          ctx.lineTo(x0 + paneW + skTop, y0);
+          ctx.lineTo(x0 + paneW + skBot, y0 + paneH);
+          ctx.lineTo(x0 + skBot, y0 + paneH);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // 外周の柔らかい空気散乱グロウ
+      const glow = ctx.createRadialGradient(0, 0, rx * 0.15, 0, 0, Math.max(rx, ry) * 1.18);
+      glow.addColorStop(0, `rgba(255, 248, 200, ${0.14 * sun.intensity})`);
+      glow.addColorStop(1, 'rgba(255, 220, 120, 0)');
+      ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(0, 0, rx * 1.15, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, rx * 1.2, ry * 1.2, 0, 0, Math.PI * 2);
       ctx.fill();
+
+      // 日差しの中だけをキラキラ漂うホコリ粒子
+      for (let m = 0; m < 9; m++) {
+        const phase = this.animClock * 0.55 + m * 1.37 + sIdx * 2.1;
+        const mx = Math.sin(phase * 0.9 + m) * rx * 0.72;
+        const my = (((phase * 0.35) % 1) - 0.5) * -ry * 1.5;
+        const twinkle = 0.35 + 0.65 * Math.abs(Math.sin(phase * 2.4));
+        ctx.fillStyle = `rgba(255, 253, 228, ${twinkle * 0.75 * sun.intensity})`;
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.3 + (m % 2) * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
       ctx.restore();
-    }
+    });
   }
 
   private drawWindStreamLayer(
@@ -615,11 +768,12 @@ export class Renderer implements ViewportCoordinateMapper {
     }
   }
 
-  /**
-   * 7種の表面デザインスキン（クリア・ネオン・木目・方眼・ホログラム・シール貼りまくり・金箔）対応 2.5D 定規描画
-   */
+  // =========================================================================
+  // 定規（コーム櫛歯・割れ下敷き・しおり・両面斜めエッジ対応）2.5D 描画
+  // =========================================================================
+
   private drawRuler25D(ctx: CanvasRenderingContext2D, ruler: RulerRenderState): void {
-    const { spec, position3D, rotation3D, bendState, fallAnimProgress } = ruler;
+    const { spec, position3D, rotation3D, bendState, fallAnimProgress, packetContactSummary } = ruler;
     const scr = this.worldToScreen(position3D.x, position3D.y);
     const heightAboveDesk = Math.max(0, position3D.z - spec.thickness * 0.5);
     const perspScale =
@@ -634,6 +788,13 @@ export class Renderer implements ViewportCoordinateMapper {
       perspScale * Math.max(0.55, Math.cos(rotation3D.roll * 0.8))
     );
 
+    // プラスチックコーム（櫛歯の隙間が透ける専用ベクター描画）
+    if (spec.shapeKind === 'comb') {
+      this.drawCombRulerShape(ctx, ruler, shadowDist, fallAnimProgress);
+      ctx.restore();
+      return;
+    }
+
     if (fallAnimProgress < 0.85) {
       ctx.save();
       ctx.translate(shadowDist * 0.65, shadowDist);
@@ -643,7 +804,6 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.restore();
     }
 
-    // ベース塗り（宇宙ホログラムスキンは時間変化虹色グラデーション）
     if (spec.palette.pattern === 'holo') {
       const halfW = spec.length * 0.5 * this.pxPerCm;
       const hGrad = ctx.createLinearGradient(-halfW, -16, halfW, 16);
@@ -658,13 +818,27 @@ export class Renderer implements ViewportCoordinateMapper {
     this.traceBentPolygonPath(ctx, spec.localPolygon, bendState.bendDirLocal, bendState.bendRatio, spec.maxBendVisual);
     ctx.fill();
 
-    // スキンディテール＆目盛りクリップ描画
     ctx.save();
     this.traceBentPolygonPath(ctx, spec.localPolygon, bendState.bendDirLocal, bendState.bendRatio, spec.maxBendVisual);
     ctx.clip();
 
     const halfW = spec.length * 0.5 * this.pxPerCm;
+    const halfH = spec.width * 0.5 * this.pxPerCm;
     const pat = spec.palette.pattern;
+
+    // 両面斜めエッジ（Dual Bevel）の鏡面テーパー帯ハイライト
+    if (spec.isDualBevel) {
+      const bevH = Math.max(3, this.pxPerCm * 0.42);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+      ctx.fillRect(-halfW, -halfH, halfW * 2, bevH);
+      ctx.fillRect(-halfW, halfH - bevH, halfW * 2, bevH);
+    }
+
+    // 広辞苑のしおり紐リボン描画
+    if (spec.id === 'kojien_bookmark') {
+      ctx.fillStyle = '#be123c';
+      ctx.fillRect(-halfW, -halfH * 0.25, halfW * 0.35, halfH * 0.5);
+    }
 
     if (pat === 'wood') {
       ctx.strokeStyle = 'rgba(120, 74, 28, 0.28)';
@@ -718,7 +892,9 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.fillRect(-halfW * 0.88, -this.pxPerCm * 0.35, halfW * 1.76, this.pxPerCm * 0.7);
     }
 
-    this.drawRulerScaleTicks(ctx, ruler);
+    if (spec.shapeKind !== 'shard' && spec.id !== 'kojien_bookmark') {
+      this.drawRulerScaleTicks(ctx, ruler);
+    }
     ctx.restore();
 
     ctx.strokeStyle = spec.palette.strokeColor;
@@ -726,7 +902,64 @@ export class Renderer implements ViewportCoordinateMapper {
     this.traceBentPolygonPath(ctx, spec.localPolygon, bendState.bendDirLocal, bendState.bendRatio, spec.maxBendVisual);
     ctx.stroke();
 
+    // 静電気帯電ジリジリアーク可視化
+    if (packetContactSummary.staticRatio > 0.35) {
+      ctx.strokeStyle = `rgba(165, 243, 252, ${Math.min(0.95, packetContactSummary.staticRatio)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      const zOff = Math.sin(this.animClock * 42) * 5;
+      ctx.moveTo(-halfW * 0.5, -halfH - 2);
+      ctx.lineTo(-halfW * 0.15, -halfH - 6 + zOff);
+      ctx.lineTo(halfW * 0.2, -halfH - 1 - zOff);
+      ctx.lineTo(halfW * 0.55, -halfH - 5);
+      ctx.stroke();
+    }
+
     ctx.restore();
+  }
+
+  /**
+   * プラスチックコーム（櫛歯18本のスリット空きベクター形状）
+   */
+  private drawCombRulerShape(
+    ctx: CanvasRenderingContext2D,
+    ruler: RulerRenderState,
+    shadowDist: number,
+    fallAnimProgress: number
+  ): void {
+    const { spec } = ruler;
+    const halfW = spec.length * 0.5 * this.pxPerCm;
+    const halfH = spec.width * 0.5 * this.pxPerCm;
+    const spineH = halfH * 0.65;
+    const teethCount = 22;
+    const toothStep = (halfW * 1.88) / teethCount;
+    const toothW = Math.max(1.6, toothStep * 0.52);
+
+    const drawCombGeometry = (): void => {
+      // 背骨バー＋持ち手グリップ
+      this.roundRectPath(ctx, -halfW, -halfH, halfW * 2, spineH, 3);
+      ctx.fill();
+      // 櫛の歯
+      for (let i = 0; i < teethCount; i++) {
+        const tx = -halfW * 0.94 + i * toothStep;
+        ctx.fillRect(tx, -halfH + spineH - 1, toothW, halfH * 2 - spineH + 1);
+      }
+    };
+
+    if (fallAnimProgress < 0.85) {
+      ctx.save();
+      ctx.translate(shadowDist * 0.6, shadowDist);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      drawCombGeometry();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = spec.palette.fillRgba;
+    drawCombGeometry();
+    ctx.strokeStyle = spec.palette.strokeColor;
+    ctx.lineWidth = 1.3;
+    this.roundRectPath(ctx, -halfW, -halfH, halfW * 2, spineH, 3);
+    ctx.stroke();
   }
 
   private traceBentPolygonPath(
@@ -790,18 +1023,21 @@ export class Renderer implements ViewportCoordinateMapper {
     for (let s = 0; s <= totalSteps; s++) {
       const xPx = (startCm + s * 0.2) * this.pxPerCm;
       const baseYPx = -edgeYCm * this.pxPerCm;
-      const tickLen = s % 5 === 0 ? this.pxPerCm * 0.6 : this.pxPerCm * 0.3;
+      const tickLen = s % 5 === 0 ? this.pxPerCm * 0.58 : this.pxPerCm * 0.28;
       ctx.beginPath();
       ctx.moveTo(xPx, baseYPx);
       ctx.lineTo(xPx, baseYPx + dirSign * tickLen);
+      // 両面斜めエッジ定規は反対側の辺にも目盛りを刻む
+      if (spec.isDualBevel) {
+        const botYPx = edgeYCm * this.pxPerCm;
+        ctx.moveTo(xPx, botYPx);
+        ctx.lineTo(xPx, botYPx - dirSign * tickLen);
+      }
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
   }
 
-  /**
-   * 全種類の立体障害物（水筒・MONO消しゴム・転がる丸鉛筆・水滴スポイト・三角クリップ）描画
-   */
   private drawObstacle25D(ctx: CanvasRenderingContext2D, obs: ObstacleRenderState): void {
     const scr = this.worldToScreen(obs.position3D.x, obs.position3D.y);
 
@@ -820,6 +1056,13 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.beginPath();
       ctx.arc(0, 0, rPx, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+
+      // 水筒キャップの光沢リング
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, rPx * 0.58, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
       return;
@@ -847,7 +1090,6 @@ export class Renderer implements ViewportCoordinateMapper {
       this.roundRectPath(ctx, -wPx * 0.5, -hPx * 0.5, wPx, hPx, 4);
       ctx.fill();
       ctx.stroke();
-      // 跳躍方向シェブロン (>>>)
       ctx.strokeStyle = '#0f172a';
       ctx.beginPath();
       ctx.moveTo(-4, -6);
@@ -855,9 +1097,13 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.lineTo(-4, 6);
       ctx.stroke();
     } else {
-      // MONO 消しゴム（青・白・黒スリーブ）
+      // 軽量化対応 MONO 消しゴム（影＋青白黒スリーブ）
       const wPx = (obs.spec.sizeX ?? 5.4) * this.pxPerCm;
       const hPx = (obs.spec.sizeY ?? 2.5) * this.pxPerCm;
+      ctx.fillStyle = 'rgba(0,0,0,0.26)';
+      this.roundRectPath(ctx, -wPx * 0.5 + 3, -hPx * 0.5 + 4, wPx, hPx, 4);
+      ctx.fill();
+
       ctx.fillStyle = '#f8fafc';
       this.roundRectPath(ctx, -wPx * 0.5, -hPx * 0.5, wPx, hPx, 4);
       ctx.fill();
@@ -872,7 +1118,8 @@ export class Renderer implements ViewportCoordinateMapper {
 
   private drawEffects(ctx: CanvasRenderingContext2D, state: GameBattleUiState, layer: 'under' | 'over'): void {
     for (const ef of state.effects) {
-      const isUnder = ef.kind === 'air_trail' || ef.kind === 'snap_ring';
+      const isUnder =
+        ef.kind === 'air_trail' || ef.kind === 'snap_ring' || ef.kind === 'needle_scratch' || ef.kind === 'powder_puff';
       if ((layer === 'under') !== isUnder) continue;
       const t = ef.age / ef.maxAge;
       const scr = this.worldToScreen(ef.x, ef.y);
@@ -885,31 +1132,84 @@ export class Renderer implements ViewportCoordinateMapper {
         ctx.beginPath();
         ctx.arc(scr.x, scr.y, (1.2 + t * ef.radius * 2.2) * this.pxPerCm, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (ef.kind === 'electro_zap') {
+        // 静電気放電のギザギザ稲妻スパーク
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(scr.x - 9, scr.y - 6);
+        ctx.lineTo(scr.x - 1, scr.y + 3);
+        ctx.lineTo(scr.x + 3, scr.y - 4);
+        ctx.lineTo(scr.x + 11, scr.y + 6);
+        ctx.stroke();
+      } else if (ef.kind === 'needle_scratch') {
+        // コンパス針の鋭利な引っ掻き白傷
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(scr.x - 7, scr.y - 5);
+        ctx.lineTo(scr.x + 8, scr.y + 6);
+        ctx.stroke();
       } else {
         ctx.fillStyle = ef.color;
         ctx.beginPath();
-        ctx.arc(scr.x, scr.y, Math.max(1.5, ef.radius * this.pxPerCm), 0, Math.PI * 2);
+        ctx.arc(scr.x, scr.y, Math.max(1.5, ef.radius * this.pxPerCm * (ef.kind === 'powder_puff' ? 1 + t * 0.8 : 1)), 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
     }
   }
 
+  /**
+   * 【V2.5 刷新】アンカー周囲の「同心円パワーサークル ＆ 発射臨界リミットリング」＋ テンション矢印
+   */
   private drawTensionGuide(ctx: CanvasRenderingContext2D, cursor: PencilCursorRenderState): void {
     if (!cursor.isPressed || !cursor.activeAnchorWorld || !cursor.launchDirWorld) return;
     const anchorScr = this.worldToScreen(cursor.activeAnchorWorld.x, cursor.activeAnchorWorld.y);
     const capScr = this.worldToScreen(cursor.worldPos.x, cursor.worldPos.y);
 
-    const tension = Math.min(1, Math.max(cursor.chargeRatio, cursor.edgeProximityRatio * 0.85));
-    const color = `hsl(${Math.max(0, Math.round((1 - tension) * 125))}, 95%, 60%)`;
+    const maxCapScale = cursor.capSpec.maxChargeScale || 1.0;
+    const normPower = Math.min(1, cursor.chargeRatio / maxCapScale);
+    const edgeCrit = Math.min(1, cursor.edgeProximityRatio);
+    const tension = Math.min(1, Math.max(normPower, edgeCrit * 0.9));
+    const hue = Math.max(0, Math.round((1 - tension) * 130));
+    const mainColor = `hsl(${hue}, 96%, 60%)`;
 
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.arc(anchorScr.x, anchorScr.y, 7 + tension * 6, 0, Math.PI * 2);
-    ctx.stroke();
 
+    // 1. 外周「発射臨界リミットリング」（定規エッジ越え間近になると赤金にパルス明滅）
+    const limitRadiusPx = Math.max(32, 4.8 * this.pxPerCm);
+    const isCritical = edgeCrit > 0.72 || normPower > 0.88;
+    const pulse = isCritical ? 1 + Math.sin(this.animClock * 28) * 0.05 : 1;
+    ctx.strokeStyle = isCritical ? 'rgba(255, 92, 92, 0.85)' : 'rgba(180, 224, 255, 0.36)';
+    ctx.lineWidth = isCritical ? 2.4 : 1.5;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.arc(anchorScr.x, anchorScr.y, limitRadiusPx * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2. 蓄積エネルギーを表す同心円パワーサークル（チャージ率に応じて1〜4重のリングが展開）
+    const currentPowerRad = Math.max(8, normPower * limitRadiusPx);
+    ctx.fillStyle = `hsla(${hue}, 95%, 56%, 0.13)`;
+    ctx.beginPath();
+    ctx.arc(anchorScr.x, anchorScr.y, currentPowerRad, 0, Math.PI * 2);
+    ctx.fill();
+
+    const ringCount = 3;
+    for (let r = 1; r <= ringCount; r++) {
+      const frac = r / ringCount;
+      const rr = currentPowerRad * frac;
+      ctx.strokeStyle = `hsla(${hue}, 96%, 64%, ${0.32 + frac * 0.55})`;
+      ctx.lineWidth = r === ringCount ? 2.6 : 1.3;
+      ctx.beginPath();
+      ctx.arc(anchorScr.x, anchorScr.y, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 3. アンカー支点からキャップへの引きゴム破線
+    ctx.strokeStyle = mainColor;
+    ctx.lineWidth = 2.2;
     ctx.setLineDash([5, 4]);
     ctx.beginPath();
     ctx.moveTo(anchorScr.x, anchorScr.y);
@@ -917,16 +1217,23 @@ export class Renderer implements ViewportCoordinateMapper {
     ctx.stroke();
     ctx.setLineDash([]);
 
+    // 4. 発射方向予測ベクトル矢印
     const guideScale = cursor.isCpuVirtualCap ? 1.0 : cursor.pencilSpec.aimGuideScale;
-    const endWorldX = cursor.activeAnchorWorld.x + cursor.launchDirWorld.x * (4.2 + cursor.chargeRatio * 14.5) * guideScale;
-    const endWorldY = cursor.activeAnchorWorld.y + cursor.launchDirWorld.y * (4.2 + cursor.chargeRatio * 14.5) * guideScale;
+    const vecLenCm = (4.2 + cursor.chargeRatio * 14.5) * guideScale;
+    const endWorldX = cursor.activeAnchorWorld.x + cursor.launchDirWorld.x * vecLenCm;
+    const endWorldY = cursor.activeAnchorWorld.y + cursor.launchDirWorld.y * vecLenCm;
     const endScr = this.worldToScreen(endWorldX, endWorldY);
 
+    const ang = Math.atan2(endScr.y - anchorScr.y, endScr.x - anchorScr.x);
     ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.moveTo(anchorScr.x, anchorScr.y);
     ctx.lineTo(endScr.x, endScr.y);
+    ctx.lineTo(endScr.x - Math.cos(ang - 0.45) * 11, endScr.y - Math.sin(ang - 0.45) * 11);
+    ctx.moveTo(endScr.x, endScr.y);
+    ctx.lineTo(endScr.x - Math.cos(ang + 0.45) * 11, endScr.y - Math.sin(ang + 0.45) * 11);
     ctx.stroke();
+
     ctx.restore();
   }
 
@@ -961,6 +1268,10 @@ export class Renderer implements ViewportCoordinateMapper {
     ctx.restore();
   }
 
+  /**
+   * 【V2.5 刷新】立体3面シェーディング六角鉛筆 ＆ カオス弾き棒（バトルロッカーの足・2cm赤青ちび・先割れスプーン）
+   * ＆ カオス先端キャップ（コンパス針・練り消し・ペットボトル蓋）の精密ベクター描画
+   */
   private drawPencilCapCursor(
     ctx: CanvasRenderingContext2D,
     cursor: PencilCursorRenderState,
@@ -969,85 +1280,312 @@ export class Renderer implements ViewportCoordinateMapper {
     const pos = cursor.isCpuVirtualCap
       ? this.worldToScreen(cursor.worldPos.x, cursor.worldPos.y)
       : cursor.screenPos;
+    const pId = cursor.pencilSpec.id;
+    const cId = cursor.capSpec.id;
     const pStyle = cursor.pencilSpec.style;
     const cStyle = cursor.capSpec.style;
+    const pressed = cursor.isPressed && !isOverModal;
 
     ctx.save();
     ctx.translate(pos.x, pos.y);
-    ctx.rotate(-0.68);
-    if (cursor.isPressed && !isOverModal) ctx.scale(0.95, 0.95);
+    ctx.rotate(pressed ? -0.62 : -0.70);
+    if (pressed) ctx.scale(0.96, 0.96);
 
-    ctx.fillStyle = pStyle.bodyMain;
-    ctx.fillRect(28, -6.5, 74, 13);
-    ctx.fillStyle = pStyle.bodyHighlight;
-    ctx.fillRect(28, -2.5, 74, 5);
-    ctx.fillStyle = pStyle.ferruleColor;
-    ctx.fillRect(100, -6.5, 7, 13);
-    ctx.fillStyle = pStyle.eraserColor;
-    this.roundRectPath(ctx, 106, -6.2, 8, 12.4, 3);
+    // 1. 立体パースペクティブ・ドロップシャドウ（押下時は接地して影が近づき、ホバー時は浮き上がる）
+    const shX = pressed ? 4 : 11;
+    const shY = pressed ? 6 : 16;
+    ctx.fillStyle = pressed ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.22)';
+    this.roundRectPath(ctx, -2 + shX, -7 + shY, pId === 'stubby_red_blue' ? 54 : 112, 14, 6);
     ctx.fill();
 
-    ctx.fillStyle = pStyle.isMechanical ? '#b8c4d4' : '#e8c79e';
-    ctx.beginPath();
-    ctx.moveTo(28, -6);
-    ctx.lineTo(8, 0);
-    ctx.lineTo(28, 6);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = cursor.isCpuVirtualCap ? 'rgba(255, 165, 110, 0.6)' : cStyle.fillRgba;
-    ctx.strokeStyle = cStyle.strokeColor;
-    ctx.lineWidth = 1.6;
-    this.roundRectPath(ctx, -2, -8, 36, 16, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    if (cStyle.hasTopEraser) {
-      ctx.fillStyle = '#fb7185';
-      this.roundRectPath(ctx, -7, -6, 7, 12, 3);
+    // 2. 弾き棒（鉛筆 / カオス棒）本体の立体描画
+    if (pId === 'robot_leg') {
+      // 【バトルロッカーの取れた足】メカ青装甲＋膝関節シリンダー＋飛び出した暴発コイルバネ
+      ctx.fillStyle = '#1d4ed8';
+      this.roundRectPath(ctx, 26, -8.5, 42, 17, 3);
       ctx.fill();
+      ctx.fillStyle = '#60a5fa';
+      ctx.fillRect(28, -6.5, 38, 4.5);
+      // 膝関節リベット円盤
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(69, 0, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(69, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      // 太ももフレーム＋飛び出たバネワイヤー
+      ctx.fillStyle = '#2563eb';
+      this.roundRectPath(ctx, 75, -7.5, 28, 15, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let s = 0; s < 5; s++) {
+        ctx.moveTo(103 + s * 4, -5);
+        ctx.lineTo(105 + s * 4, 5);
+      }
+      ctx.stroke();
+    } else if (pId === 'stubby_red_blue') {
+      // 【2cmの赤青ちび鉛筆】限界まで削られた半分赤・半分青の極短六角軸＋両端削り木
+      const bodyStart = 20;
+      const halfLen = 14;
+      // 赤パート (3面シェーディング)
+      ctx.fillStyle = '#f87171';
+      ctx.fillRect(bodyStart, -6.6, halfLen, 4.2);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(bodyStart, -2.4, halfLen, 4.8);
+      ctx.fillStyle = '#991b1b';
+      ctx.fillRect(bodyStart, 2.4, halfLen, 4.2);
+      // 青パート (3面シェーディング)
+      ctx.fillStyle = '#60a5fa';
+      ctx.fillRect(bodyStart + halfLen, -6.6, halfLen, 4.2);
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(bodyStart + halfLen, -2.4, halfLen, 4.8);
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(bodyStart + halfLen, 2.4, halfLen, 4.2);
+      // 後端の青芯削りコーン
+      ctx.fillStyle = '#e8c79e';
+      ctx.beginPath();
+      ctx.moveTo(bodyStart + halfLen * 2, -6.4);
+      ctx.lineTo(bodyStart + halfLen * 2 + 12, 0);
+      ctx.lineTo(bodyStart + halfLen * 2, 6.4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.moveTo(bodyStart + halfLen * 2 + 7, -2.5);
+      ctx.lineTo(bodyStart + halfLen * 2 + 12, 0);
+      ctx.lineTo(bodyStart + halfLen * 2 + 7, 2.5);
+      ctx.closePath();
+      ctx.fill();
+    } else if (pId === 'spork_school') {
+      // 【給食の先割れスプーン】鏡面ステンレス柄＋先端の3つ割れツボ形状
+      const metalGrad = ctx.createLinearGradient(0, -8, 0, 8);
+      metalGrad.addColorStop(0, '#f8fafc');
+      metalGrad.addColorStop(0.45, '#cbd5e1');
+      metalGrad.addColorStop(1, '#64748b');
+      ctx.fillStyle = metalGrad;
+      this.roundRectPath(ctx, 30, -4.2, 78, 8.4, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // 先割れスプーンボウル
+      ctx.beginPath();
+      ctx.moveTo(32, -8.5);
+      ctx.quadraticCurveTo(10, -11, 2, -5.5);
+      ctx.lineTo(11, -2.6);
+      ctx.lineTo(1, 0);
+      ctx.lineTo(11, 2.6);
+      ctx.lineTo(2, 5.5);
+      ctx.quadraticCurveTo(10, 11, 32, 8.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // 【立体3面シェーディング六角鉛筆 / 製図シャーペン】
+      const bx = 26;
+      const bw = 76;
+      // 上ファセット（明面）
+      ctx.fillStyle = pStyle.bodyHighlight;
+      ctx.fillRect(bx, -7.0, bw, 4.4);
+      // 中ファセット（基準面）
+      ctx.fillStyle = pStyle.bodyMain;
+      ctx.fillRect(bx, -2.6, bw, 5.2);
+      // 下ファセット（暗影面）
+      ctx.fillStyle = pStyle.bodyShadow;
+      ctx.fillRect(bx, 2.6, bw, 4.4);
+
+      // シャーペンのローレット金属グリップ刻み
+      if (pStyle.variant === 'mechanical') {
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.lineWidth = 1;
+        for (let gx = bx + 4; gx < bx + 26; gx += 4) {
+          ctx.beginPath();
+          ctx.moveTo(gx, -6.8);
+          ctx.lineTo(gx + 3, 6.8);
+          ctx.stroke();
+        }
+      }
+
+      // 後端の金属フェルール金具（3連リング光沢）＋消しゴム
+      ctx.fillStyle = pStyle.ferruleColor;
+      ctx.fillRect(bx + bw, -7.0, 8, 14.0);
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx + bw + 3, -7);
+      ctx.lineTo(bx + bw + 3, 7);
+      ctx.moveTo(bx + bw + 6, -7);
+      ctx.lineTo(bx + bw + 6, 7);
+      ctx.stroke();
+
+      ctx.fillStyle = pStyle.eraserColor;
+      this.roundRectPath(ctx, bx + bw + 7.5, -6.5, 9, 13, 3.5);
+      ctx.fill();
+
+      // 先端の削り木コーン（六角波型カッティング境界）＋黒鉛芯スペキュラ
+      ctx.fillStyle = pStyle.variant === 'mechanical' ? '#cbd5e1' : '#eab676';
+      ctx.beginPath();
+      ctx.moveTo(bx, -6.8);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(bx, 6.8);
+      ctx.quadraticCurveTo(bx - 3, 3.4, bx, 0);
+      ctx.quadraticCurveTo(bx - 3, -3.4, bx, -6.8);
+      ctx.closePath();
+      ctx.fill();
+
+      // 黒鉛芯
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(13, -2.5);
+      ctx.lineTo(5, 0);
+      ctx.lineTo(13, 2.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(6, -0.3);
+      ctx.lineTo(12, -1.2);
+      ctx.stroke();
     }
+
+    // 3. 先端キャップ（通常キャップ / コンパス針 / 練り消し / ペットボトル蓋）描画
+    if (cId === 'compass_needle') {
+      // 【むき出しのコンパス針】クローム留め具＋危険な鋭利鋼鉄ニードル
+      ctx.fillStyle = '#94a3b8';
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.4;
+      this.roundRectPath(ctx, 8, -7.5, 22, 15, 3);
+      ctx.fill();
+      ctx.stroke();
+      // 固定ネジ頭
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.arc(19, -8.5, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      // 鋭利な鋼鉄針
+      ctx.fillStyle = '#f1f5f9';
+      ctx.beginPath();
+      ctx.moveTo(9, -2.6);
+      ctx.lineTo(-9, 0);
+      ctx.lineTo(9, 2.6);
+      ctx.closePath();
+      ctx.fill();
+    } else if (cId === 'kneaded_eraser') {
+      // 【丸めた練り消し】押下時にムニュッと潰れて歪む灰色の粘土塊
+      const sqX = pressed ? 0.78 : 1.0;
+      const sqY = pressed ? 1.32 : 1.0;
+      ctx.save();
+      ctx.scale(sqX, sqY);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.96)';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-6, -4);
+      ctx.quadraticCurveTo(4, -12, 18, -9);
+      ctx.quadraticCurveTo(28, -5, 26, 5);
+      ctx.quadraticCurveTo(15, 12, 0, 9);
+      ctx.quadraticCurveTo(-10, 5, -6, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (cId === 'pet_bottle_cap') {
+      // 【ペットボトルのフタ】縦ギザギザリブ付きの巨大な白いプラ蓋
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.8;
+      this.roundRectPath(ctx, -6, -13.5, 28, 27, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.1;
+      for (let ry = -10; ry <= 10; ry += 3.5) {
+        ctx.beginPath();
+        ctx.moveTo(-4, ry);
+        ctx.lineTo(20, ry);
+        ctx.stroke();
+      }
+    } else {
+      // 立体円筒シェーディングえんぴつキャップ
+      ctx.fillStyle = cursor.isCpuVirtualCap ? 'rgba(255, 165, 110, 0.65)' : cStyle.fillRgba;
+      ctx.strokeStyle = cStyle.strokeColor;
+      ctx.lineWidth = 1.6;
+      this.roundRectPath(ctx, -3, -8.5, 37, 17, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      // 円筒上部スペキュラハイライト筋
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+      this.roundRectPath(ctx, 1, -5.8, 29, 3.5, 2);
+      ctx.fill();
+
+      if (cStyle.variant === 'eraser_cap') {
+        ctx.fillStyle = '#fb7185';
+        this.roundRectPath(ctx, -8, -6.2, 7.5, 12.4, 3);
+        ctx.fill();
+      }
+    }
+
     ctx.restore();
   }
 
-  /**
-   * バトル画面の上部HUD・ドラフト配置トレイ・決着リザルト＆研究/共有導線
-   */
+  // =========================================================================
+  // バトル画面 HUD・ドラフトトレイ・シュール学園ブラックジョーク決着リザルト
+  // =========================================================================
+
   private drawBattleHudAndOverlays(ctx: CanvasRenderingContext2D, state: GameBattleUiState): void {
     const topY = 12;
-    const h = 40;
+    const h = 42;
 
     this.drawActionBtn(ctx, 14, topY, 92, h, '← HOME', false, '#58c4ff', {
       type: 'NAVIGATE',
       route: 'HOME'
     });
 
-    // 中央ステータスバー
-    const cw = 320;
+    // 中央ステータスバー（ステージ哀愁タイトル・4体乱戦生存状況・手番即時表示）
+    const cw = Math.min(430, this.viewportW - 320);
     const cx = this.viewportW * 0.5 - cw * 0.5;
-    ctx.fillStyle = 'rgba(14, 20, 30, 0.88)';
-    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-    ctx.lineWidth = 1.3;
+    const actorAccent = OWNER_ACCENT[state.activeActor] ?? '#58c4ff';
+    ctx.fillStyle = 'rgba(14, 20, 30, 0.90)';
+    ctx.strokeStyle = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? '#58c4ff' : 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? 2.0 : 1.3;
     this.roundRectPath(ctx, cx, topY, cw, h, 12);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#eef6ff';
-    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.font = '800 12.5px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+
     const titleStr = state.isReplayPlayback
       ? '🎬 REPLAY PLAYBACK'
-      : state.isVersusMode
-        ? `P1 [${state.p1RoundWins}] vs [${state.p2RoundWins}] P2  (${state.activeActor})`
-        : `Stage ${state.stageIndex}/25  vs ${state.opponentNpc?.name ?? 'CPU'}`;
-    ctx.fillText(titleStr, cx + cw * 0.5, topY + (state.remainingTurnSec > 0 ? 14 : 20.5));
+      : state.isBattleRoyale
+        ? `👑 4体乱戦 [生存 ${state.aliveOwners.length}/4] — ${state.stageConfig.title}`
+        : state.isVersusMode
+          ? `P1 [${state.p1RoundWins}] vs [${state.p2RoundWins}] P2  (${state.activeActor})`
+          : `第${state.stageIndex}話「${state.stageConfig.title}」`;
+    ctx.fillText(titleStr, cx + cw * 0.5, topY + 14);
 
-    if (state.remainingTurnSec > 0 && state.turnPhase === 'AIM') {
-      ctx.fillStyle = state.remainingTurnSec < 5 ? '#ff7070' : '#ffd166';
-      ctx.font = '700 11px system-ui, sans-serif';
-      ctx.fillText(`⏱ ${Math.ceil(state.remainingTurnSec)}s`, cx + cw * 0.5, topY + 30);
-    }
+    // 2行目：サブタイトル / 即応ターンインジケータ
+    const subTurnStr =
+      state.remainingTurnSec > 0 && state.turnPhase === 'AIM'
+        ? `⏱ ${Math.ceil(state.remainingTurnSec)}s  |  ▶ ${state.activeActor} の番`
+        : state.turnPhase === 'AIM' && state.activeActor === 'P1'
+          ? '▶ あなたの番（即フリック可能）'
+          : state.turnPhase === 'SIMULATING'
+            ? '・・・滑走・衝突中・・・'
+            : `${state.opponentNpc?.name ?? state.activeActor} 思考中...`;
+
+    ctx.fillStyle = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? '#62f5b8' : actorAccent;
+    ctx.font = '700 10.5px system-ui, sans-serif';
+    ctx.fillText(subTurnStr, cx + cw * 0.5, topY + 31);
 
     // 右上ボタン群: [🔬 研究] [ℹ] [?] [♪]
     const mx = this.viewportW - 52;
@@ -1106,15 +1644,17 @@ export class Renderer implements ViewportCoordinateMapper {
       });
     }
 
-    // 決着リザルトパネル（偏差ポイント・研究モード・URL共有・GIF出力・次ステージ/再戦）
+    // 決着リザルトパネル（ブラックジョーク講評 ＋ 偏差ポイント ＋ 研究/共有/GIF）
     if (state.turnPhase === 'MATCH_RESULT' && state.activeModal === 'NONE') {
-      const rw = 420;
-      const rh = 198;
+      const rw = 468;
+      const rh = 232;
       const rx = (this.viewportW - rw) * 0.5;
       const ry = (this.viewportH - rh) * 0.5;
 
-      ctx.fillStyle = 'rgba(12, 18, 28, 0.95)';
-      ctx.strokeStyle = state.matchWinner === 'P1' ? '#62f0b5' : '#ff7575';
+      const isWin = state.isBattleRoyale ? state.royalPlacement === 1 : state.matchWinner === 'P1';
+
+      ctx.fillStyle = 'rgba(12, 18, 28, 0.96)';
+      ctx.strokeStyle = isWin ? '#62f0b5' : '#ff7575';
       ctx.lineWidth = 2.6;
       this.roundRectPath(ctx, rx, ry, rw, rh, 18);
       ctx.fill();
@@ -1122,44 +1662,60 @@ export class Renderer implements ViewportCoordinateMapper {
       this.registerUiRegion(rx, ry, rw, rh, 'BLOCKED');
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = state.matchWinner === 'P1' ? '#62f0b5' : '#ff8585';
-      ctx.font = '900 24px system-ui, sans-serif';
-      const head = state.isVersusMode
-        ? `${state.matchWinner ?? 'P1'} WINS!`
-        : state.matchWinner === 'P1'
-          ? '✓ VICTORY!'
-          : '↺ DEFEAT...';
-      ctx.fillText(head, rx + rw * 0.5, ry + 36);
+      ctx.fillStyle = isWin ? '#62f0b5' : '#ff8585';
+      ctx.font = '900 23px system-ui, sans-serif';
+      const head = state.isBattleRoyale
+        ? state.royalPlacement === 1
+          ? '👑 乱戦覇者 (1位 / 4体)!'
+          : `💀 第 ${state.royalPlacement ?? 4} 位で散る...`
+        : state.isVersusMode
+          ? `${state.matchWinner ?? 'P1'} WINS!`
+          : isWin
+            ? '✓ 放課後の完全勝利!'
+            : '↺ 床のホコリへ転落...';
+      ctx.fillText(head, rx + rw * 0.5, ry + 34);
 
       if (!state.isReplayPlayback) {
         const d = state.lastPointDelta.delta;
         const sign = d >= 0 ? '+' : '';
         ctx.fillStyle = '#ffe074';
-        ctx.font = '700 15px system-ui, sans-serif';
-        ctx.fillText(`PT 変動: ${sign}${d} PT   (所持 ${state.playerProfile.points} PT)`, rx + rw * 0.5, ry + 70);
+        ctx.font = '700 14px system-ui, sans-serif';
+        ctx.fillText(`購買PT変動: ${sign}${d} PT   (現在 ${state.playerProfile.points} PT)`, rx + rw * 0.5, ry + 64);
       }
 
-      // 下部アクションボタン
-      const row1Y = ry + 98;
-      this.drawActionBtn(ctx, rx + 20, row1Y, 120, 38, '🔬 研究モード', true, '#58c4ff', {
+      // シュールな学園ブラックジョーク講評
+      if (state.resultQuip) {
+        ctx.fillStyle = '#bfd6ef';
+        ctx.font = '11.5px system-ui, sans-serif';
+        const q = state.resultQuip;
+        if (q.length <= 28) {
+          ctx.fillText(q, rx + rw * 0.5, ry + 94);
+        } else {
+          ctx.fillText(q.slice(0, 28), rx + rw * 0.5, ry + 88);
+          ctx.fillText(q.slice(28, 56), rx + rw * 0.5, ry + 105);
+        }
+      }
+
+      const row1Y = ry + 128;
+      this.drawActionBtn(ctx, rx + 24, row1Y, 132, 38, '🔬 研究モード', true, '#58c4ff', {
         type: 'OPEN_MODAL',
         modal: 'RESEARCH'
       });
-      this.drawActionBtn(ctx, rx + 150, row1Y, 120, 38, '🔗 URL共有', false, '#ffd166', {
+      this.drawActionBtn(ctx, rx + 168, row1Y, 132, 38, '🔗 URL共有', false, '#ffd166', {
         type: 'SHARE_REPLAY_URL'
       });
-      this.drawActionBtn(ctx, rx + 280, row1Y, 120, 38, '🎬 GIF保存', false, '#ff9248', {
+      this.drawActionBtn(ctx, rx + 312, row1Y, 132, 38, '🎬 GIF保存', false, '#ff9248', {
         type: 'EXPORT_BEST_GIF'
       });
 
-      const canNext = !state.isVersusMode && state.matchWinner === 'P1' && state.stageIndex < 25;
+      const canNext = !state.isVersusMode && !state.isBattleRoyale && isWin && state.stageIndex < 25;
       this.drawActionBtn(
         ctx,
-        rx + 90,
-        ry + 146,
+        rx + 114,
+        ry + 178,
         240,
         40,
-        canNext ? '▶ NEXT STAGE' : '↻ REMATCH',
+        canNext ? '▶ 次の休み時間へ' : state.isBattleRoyale ? '👑 もう一度乱戦' : '↻ 泣きのもう一回',
         true,
         '#62f0b5',
         { type: 'REMATCH_OR_NEXT', nextStage: canNext }

@@ -665,7 +665,8 @@ export class TutorialOverlay {
   }
 
   /**
-   * バトル盤面・ホーム盤面上のオブジェクトに対する 5段階スペックバー＆特性アイコンのフローティングカード
+   * バトル盤面・ホーム盤面上のオブジェクトに対する 5段階スペックバー＆ブラックジョーク解説フローティングカード
+   * （※モーダル図解 drawModal とは独立した盤面ホバーHUD）
    */
   public drawFloatingCallouts(
     ctx: CanvasRenderingContext2D,
@@ -678,8 +679,23 @@ export class TutorialOverlay {
     callouts.forEach((item, idx) => {
       const target = worldToScreen(item.targetWorld.x, item.targetWorld.y);
       const hasStats = item.stats5 !== null;
-      const cardW = 196;
-      const cardH = hasStats ? 104 : 44;
+      const joke = item.jokeDesc ?? '';
+      const jokeLines: string[] = [];
+      if (joke) {
+        let cur = 0;
+        while (cur < joke.length && jokeLines.length < 2) {
+          jokeLines.push(joke.slice(cur, cur + 18));
+          cur += 18;
+        }
+        if (cur < joke.length && jokeLines.length > 0) {
+          const l = jokeLines[jokeLines.length - 1];
+          jokeLines[jokeLines.length - 1] = `${l.slice(0, l.length - 1)}…`;
+        }
+      }
+
+      const cardW = 228;
+      const extraJokeH = jokeLines.length > 0 ? jokeLines.length * 14 + 6 : 0;
+      const cardH = (hasStats ? 102 : 34) + extraJokeH;
 
       const sideX = target.x > vw * 0.55 ? -cardW - 22 : 22;
       const sideY = target.y < 150 ? 18 : idx % 2 === 0 ? -cardH - 14 : 14;
@@ -698,7 +714,7 @@ export class TutorialOverlay {
       ctx.lineTo(cardX + (target.x > cardX + cardW * 0.5 ? cardW : 0), cardY + cardH * 0.5);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(13, 19, 29, 0.92)';
+      ctx.fillStyle = 'rgba(11, 16, 25, 0.94)';
       roundRect(ctx, cardX, cardY, cardW, cardH, 10);
       ctx.fill();
       ctx.stroke();
@@ -706,17 +722,27 @@ export class TutorialOverlay {
       // アイコンドット ＋ アイテム名
       ctx.fillStyle = item.accentColor;
       ctx.beginPath();
-      ctx.arc(cardX + 14, cardY + 18, 5, 0, Math.PI * 2);
+      ctx.arc(cardX + 14, cardY + 17, 5, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = '#f2f7ff';
-      ctx.font = '700 12.5px system-ui, sans-serif';
+      ctx.font = '700 12px system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(item.title, cardX + 25, cardY + 18.5);
+      ctx.fillText(item.title, cardX + 24, cardY + 17.5);
 
+      let nextY = cardY + 32;
       if (item.stats5) {
-        TutorialOverlay.drawMiniFiveStatsBars(ctx, cardX + 12, cardY + 34, cardW - 24, item.stats5, item.accentColor);
+        TutorialOverlay.drawMiniFiveStatsBars(ctx, cardX + 12, nextY, cardW - 24, item.stats5, item.accentColor);
+        nextY += 68;
+      }
+
+      if (jokeLines.length > 0) {
+        ctx.fillStyle = '#b8cfe8';
+        ctx.font = '10.5px system-ui, sans-serif';
+        jokeLines.forEach((ln, li) => {
+          ctx.fillText(ln, cardX + 12, nextY + 6 + li * 14);
+        });
       }
       ctx.restore();
     });

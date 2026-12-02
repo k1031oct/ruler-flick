@@ -120,10 +120,16 @@ export class ResearchOverlay {
       }
     }
 
-    // 3. 重心軌跡 ＆ 運動速度ベクトル ＆ 回転角速度表示
+    // 3. 重心軌跡 ＆ 運動速度ベクトル ＆ 回転角速度表示 (4体乱戦 P1..P4 対応)
     if (res.showTrajectoryVectors && frames.length > 1) {
-      for (const owner of ['P1', 'P2'] as const) {
-        ctx.strokeStyle = owner === 'P1' ? 'rgba(92, 208, 255, 0.85)' : 'rgba(255, 148, 76, 0.85)';
+      const ownerColors: Record<string, string> = {
+        P1: 'rgba(92, 208, 255, 0.85)',
+        P2: 'rgba(255, 148, 76, 0.85)',
+        P3: 'rgba(168, 255, 120, 0.85)',
+        P4: 'rgba(236, 130, 255, 0.85)'
+      };
+      for (const owner of ['P1', 'P2', 'P3', 'P4'] as const) {
+        ctx.strokeStyle = ownerColors[owner];
         ctx.lineWidth = 2.4;
         ctx.beginPath();
         let started = false;

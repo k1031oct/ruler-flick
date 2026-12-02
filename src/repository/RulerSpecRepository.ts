@@ -14,6 +14,7 @@ import {
   type CapSpecId,
   type ObstacleKind,
   type ObstacleSpec,
+  type Owner,
   type PencilSpec,
   type PencilSpecId,
   type RulerSkinDef,
@@ -24,14 +25,14 @@ import {
 } from '../data/StationeryCatalog';
 
 /**
- * 文房具カタログ（定規7種・スキン7種・鉛筆4種・キャップ4種・配置オブジェクト）を供給する Repository
+ * 文房具カタログ（定規11種・スキン7種・鉛筆7種・キャップ7種・配置オブジェクト）を供給する Repository
  */
 export class RulerSpecRepository {
   public getRulerSpec(id: RulerSpecId): RulerSpec {
     return RULER_SPECS[id] ?? RULER_SPECS.acrylic_15cm;
   }
 
-  public getVisualRuler(rulerId: RulerSpecId, skinId: RulerSkinId, owner: 'P1' | 'P2'): VisualRuler {
+  public getVisualRuler(rulerId: RulerSpecId, skinId: RulerSkinId, owner: Owner): VisualRuler {
     return resolveVisualRuler(rulerId, skinId, owner);
   }
 
