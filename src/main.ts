@@ -9,8 +9,8 @@ import { StageEnvironmentRepository } from './repository/StageEnvironmentReposit
 import { GameBattleViewModel } from './viewmodel/GameBattleViewModel';
 
 /**
- * RULER FLICK Master V2.0 エントリポイント
- * ?replay=... URL 起動検知・MVVM + Repository 結線・ベストショットGIF録画統合
+ * RULER FLICK V2.5 エントリポイント（PCブラウザ / itch.io iframe / スマホ・タブレット / WebView2 共通）
+ * ?replay=... URL 起動検知・iframe キーボードフォーカス・バックグラウンド静音・自動リサイズ統合
  */
 function bootstrap(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -40,8 +40,16 @@ function bootstrap(): void {
   }
 
   new SnapController(canvas, renderer, {
-    onFirstInteraction: () => viewModel.onFirstInteraction(),
-    onPointerMove: (worldPos, screenPos) => viewModel.onPointerMove(worldPos, screenPos),
+    onFirstInteraction: () => {
+      try {
+        window.focus();
+        canvas.focus({ preventScroll: true });
+      } catch {
+        // ignore iframe focus restrictions
+      }
+      viewModel.onFirstInteraction();
+    },
+    onPointerMove: (worldPos, screenPos, isTouch) => viewModel.onPointerMove(worldPos, screenPos, isTouch),
     onUiAction: (action) => viewModel.onUiAction(action),
     onDraftBoardTap: (worldPos) => viewModel.onDraftBoardTap(worldPos),
     queryInteractiveRuler: () => viewModel.queryInteractiveRuler(),
@@ -51,20 +59,40 @@ function bootstrap(): void {
     onCancelCharge: () => viewModel.onCancelCharge()
   });
 
-  window.addEventListener('keydown', (e) => {
-    viewModel.onFirstInteraction();
-    if (e.key === 'Tab') e.preventDefault();
-    viewModel.handleKeyDown(e.key);
-  });
+  // iframe 埋め込み時の Space / 矢印キーによる親ページ勝手スクロールを防止
+  const blockedScrollKeys = new Set(['Tab', ' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      viewModel.onFirstInteraction();
+      if (blockedScrollKeys.has(e.key)) {
+        e.preventDefault();
+      }
+      viewModel.handleKeyDown(e.key);
+    },
+    { passive: false }
+  );
 
   window.addEventListener('keyup', (e) => {
     viewModel.handleKeyUp(e.key);
   });
 
+  // ブラウザの別タブ移動・最小化時に教室環境音やスライド音を自動ミュート待機
+  document.addEventListener('visibilitychange', () => {
+    soundEngine.setPageHidden(document.hidden);
+  });
+
   const handleResize = (): void => {
-    renderer.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    renderer.resize(w, h, window.devicePixelRatio || 1);
   };
   window.addEventListener('resize', handleResize);
+  window.addEventListener('orientationchange', handleResize);
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => handleResize());
+    ro.observe(canvas);
+  }
   handleResize();
 
   let prevTime = performance.now();

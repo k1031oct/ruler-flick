@@ -11,6 +11,7 @@ export type UiActionPayload =
   | { readonly type: 'OPEN_MODAL'; readonly modal: ActiveModal }
   | { readonly type: 'CLOSE_MODAL' }
   | { readonly type: 'TOGGLE_MUTE' }
+  | { readonly type: 'TOGGLE_FULLSCREEN' }
   | { readonly type: 'TOGGLE_CALLOUTS' }
   | { readonly type: 'SET_TUTORIAL_TAB'; readonly tab: TutorialTab }
   | { readonly type: 'SET_SHOP_CATEGORY'; readonly category: StationeryCategory }
@@ -51,7 +52,7 @@ export interface ViewportCoordinateMapper {
 
 export interface SnapInputCallbacks {
   onFirstInteraction(): void;
-  onPointerMove(worldPos: Vec2, screenPos: Vec2): void;
+  onPointerMove(worldPos: Vec2, screenPos: Vec2, isTouch?: boolean): void;
   onUiAction(action: UiActionPayload): void;
   onDraftBoardTap(worldPos: Vec2): boolean;
   queryInteractiveRuler(): {
@@ -100,17 +101,26 @@ export class SnapController {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  private getCanvasRelativePos(e: PointerEvent): Vec2 {
+    if (typeof this.canvas.getBoundingClientRect === 'function') {
+      const rect = this.canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+    return { x: e.clientX, y: e.clientY };
+  }
+
   private readonly handlePointerDown = (e: PointerEvent): void => {
     if (!this.hasInteractedOnce) {
       this.hasInteractedOnce = true;
       this.callbacks.onFirstInteraction();
     }
 
-    const screenPos = { x: e.clientX, y: e.clientY };
-    const worldPos = this.mapper.screenToWorld(e.clientX, e.clientY);
-    this.callbacks.onPointerMove(worldPos, screenPos);
+    const isTouch = e.pointerType === 'touch';
+    const screenPos = this.getCanvasRelativePos(e);
+    const worldPos = this.mapper.screenToWorld(screenPos.x, screenPos.y);
+    this.callbacks.onPointerMove(worldPos, screenPos, isTouch);
 
-    const uiHit = this.mapper.hitTestUi(e.clientX, e.clientY);
+    const uiHit = this.mapper.hitTestUi(screenPos.x, screenPos.y);
     if (uiHit === 'BLOCKED') return;
     if (uiHit !== null) {
       this.callbacks.onUiAction(uiHit);
@@ -128,7 +138,8 @@ export class SnapController {
     if (!target || !target.canInteract) return;
 
     const localPt = this.worldToLocal(worldPos, target.position, target.yaw);
-    if (!this.isInsideRulerWithMargin(localPt, target.spec.localPolygon, 0.45)) return;
+    const hitMargin = isTouch ? 0.95 : 0.48;
+    if (!this.isInsideRulerWithMargin(localPt, target.spec.localPolygon, hitMargin)) return;
 
     const clampedLocal = this.clampInsidePolygon(localPt, target.spec.localPolygon);
     this.activePointerId = e.pointerId;
@@ -147,9 +158,10 @@ export class SnapController {
   };
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
-    const screenPos = { x: e.clientX, y: e.clientY };
-    const worldPos = this.mapper.screenToWorld(e.clientX, e.clientY);
-    this.callbacks.onPointerMove(worldPos, screenPos);
+    const isTouch = e.pointerType === 'touch';
+    const screenPos = this.getCanvasRelativePos(e);
+    const worldPos = this.mapper.screenToWorld(screenPos.x, screenPos.y);
+    this.callbacks.onPointerMove(worldPos, screenPos, isTouch);
 
     if (!this.isCharging || e.pointerId !== this.activePointerId) return;
 

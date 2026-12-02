@@ -19,6 +19,7 @@ export class SoundEngine {
   private pinkNoiseBuffer: AudioBuffer | null = null;
 
   private isMuted = false;
+  private isPageHidden = false;
   private lastCreakTime = 0;
 
   // 教室アンビエント用タイマー
@@ -61,10 +62,23 @@ export class SoundEngine {
   }
 
   /**
+   * ブラウザのタブ非表示・バックグラウンド移行時に Web Audio を一時停止し、復帰時に再開する
+   */
+  public setPageHidden(hidden: boolean): void {
+    this.isPageHidden = hidden;
+    if (!this.ctx) return;
+    if (hidden && this.ctx.state === 'running') {
+      void this.ctx.suspend();
+    } else if (!hidden && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
+
+  /**
    * 毎フレーム呼び出され、ステージテーマに応じた放課後の教室アンビエント（秒針・窓風うねり・遠い校庭残響）を紡ぐ
    */
   public updateSchoolAmbient(dt: number, theme: DeskTheme): void {
-    if (!this.ctx || !this.ambientBus || this.isMuted) return;
+    if (!this.ctx || !this.ambientBus || this.isMuted || this.isPageHidden || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     this.ambientPhase += dt;
 

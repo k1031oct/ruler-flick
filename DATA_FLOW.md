@@ -85,3 +85,4 @@
 | `└─ Pass & Play (180°対面反転)` | 1Pショット静止後、盤面視点またはUI・操作有効ゾーンが180度自動反転し、向かい合った2Pがそのまま操作可能 |
 | `└─ PC ホットシート＆キー補助` | マウス交互操作に加え、`WASD + Space`（1P）および `矢印キー + Enter`（2P）によるカーソル移動＆チャージ発射に対応 |
 | `└─ WebRTC P2P (4桁コード/QR)` | DataChannel でドラフト配置結果と発射ベクトル `{ anchorLocal, launchDirWorld, chargePower }` のみを同期 |
+| `└─ HTML5 ブラウザ & タッチ最適化` | `Renderer.uiScale` による小窓 iframe（`960×540` 等）・モバイル自動スケーリング、`[⛶]` Fullscreen API 切替、タッチヒット許容拡張（`0.95cm`）、`visibilitychange` バックグラウンド静音 |

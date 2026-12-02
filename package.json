@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "build:win": "node scripts/build-win.mjs",
     "generate:assets": "node scripts/generate-assets.mjs",
+    "deploy:web": "npm run build && node scripts/deploy-itch.mjs --web-only",
     "deploy": "node scripts/deploy-itch.mjs"
   },
   "dependencies": {

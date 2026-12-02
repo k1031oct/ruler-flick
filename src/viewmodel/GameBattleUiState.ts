@@ -100,6 +100,7 @@ export interface VisualEffectItem {
 export interface PencilCursorRenderState {
   readonly worldPos: Vec2;
   readonly screenPos: Vec2;
+  readonly isTouchInput: boolean;
   readonly isPressed: boolean;
   readonly activeAnchorWorld: Vec2 | null;
   readonly launchDirWorld: Vec2 | null;

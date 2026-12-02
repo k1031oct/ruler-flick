@@ -60,49 +60,80 @@ function resolveButlerBinary() {
   process.exit(1);
 }
 
-function main() {
-  loadDotEnv();
-
-  const apiKey = process.env.BUTLER_API_KEY;
-  const itchUser = process.env.ITCH_USER;
-  const itchGame = process.env.ITCH_GAME || 'ruler-flick';
-  const itchChannel = process.env.ITCH_CHANNEL || 'win-64';
-
-  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const distWinDir = path.join(rootDir, 'dist', 'win-64');
-  const exePath = path.join(distWinDir, 'RulerFlick.exe');
-
-  if (!fs.existsSync(exePath)) {
-    console.error('[ERROR] dist/win-64/RulerFlick.exe が見つかりません。先に `npm run build:win` を実行してください。');
-    process.exit(1);
-  }
-
-  if (!apiKey || !itchUser) {
-    console.error('[ERROR] 環境変数 BUTLER_API_KEY または ITCH_USER が未設定です。');
-    console.error(' -> ルートディレクトリの `.env` ファイルに設定してから `npm run deploy` を実行してください。');
-    process.exit(1);
-  }
-
-  const butlerCmd = resolveButlerBinary();
-  const target = `${itchUser}/${itchGame}:${itchChannel}`;
-  console.log(`Pushing ${distWinDir} to itch.io target [${target}] (version ${pkg.version})...`);
-
+function pushChannel(butlerCmd, apiKey, dirPath, target, version) {
+  console.log(`\nPushing ${dirPath} to itch.io target [${target}] (version ${version})...`);
   const pushRes = spawnSync(
     butlerCmd,
-    ['push', distWinDir, target, '--userversion', pkg.version],
+    ['push', dirPath, target, '--userversion', version],
     {
       cwd: rootDir,
       stdio: 'inherit',
       env: { ...process.env, BUTLER_API_KEY: apiKey }
     }
   );
-
   if (pushRes.status !== 0) {
-    console.error('[ERROR] butler push に失敗しました。itch.io 上で対象プロジェクトページが作成済みか確認してください。');
+    console.error(`[ERROR] butler push (${target}) に失敗しました。`);
     process.exit(pushRes.status ?? 1);
   }
+}
 
-  console.log(`\nSuccessfully deployed to https://${itchUser}.itch.io/${itchGame} (${itchChannel})!`);
+function main() {
+  loadDotEnv();
+
+  const args = new Set(process.argv.slice(2));
+  const webOnly = args.has('--web-only');
+  const winOnly = args.has('--win-only');
+
+  const apiKey = process.env.BUTLER_API_KEY;
+  const itchUser = process.env.ITCH_USER;
+  const itchGame = process.env.ITCH_GAME || 'ruler-flick';
+  const winChannel = process.env.ITCH_CHANNEL || 'win-64';
+  const webChannel = process.env.ITCH_WEB_CHANNEL || 'html5';
+
+  if (!apiKey || !itchUser) {
+    console.error('[ERROR] 環境変数 BUTLER_API_KEY または ITCH_USER が未設定です。');
+    console.error(' -> ルートディレクトリの `.env` ファイルに設定してから実行してください。');
+    process.exit(1);
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const butlerCmd = resolveButlerBinary();
+
+  const distWebDir = path.join(rootDir, 'dist', 'web');
+  const webIndexPath = path.join(distWebDir, 'index.html');
+  const distWinDir = path.join(rootDir, 'dist', 'win-64');
+  const exePath = path.join(distWinDir, 'RulerFlick.exe');
+
+  let pushedCount = 0;
+
+  // 1. HTML5 ブラウザ版 (dist/web -> :html5)
+  if (!winOnly) {
+    if (fs.existsSync(webIndexPath)) {
+      pushChannel(butlerCmd, apiKey, distWebDir, `${itchUser}/${itchGame}:${webChannel}`, pkg.version);
+      pushedCount++;
+    } else if (webOnly) {
+      console.error('[ERROR] dist/web/index.html が見つかりません。先に `npm run build` を実行してください。');
+      process.exit(1);
+    }
+  }
+
+  // 2. Windows スタンドアロン版 (dist/win-64 -> :win-64)
+  if (!webOnly) {
+    if (fs.existsSync(exePath)) {
+      pushChannel(butlerCmd, apiKey, distWinDir, `${itchUser}/${itchGame}:${winChannel}`, pkg.version);
+      pushedCount++;
+    } else if (winOnly) {
+      console.error('[ERROR] dist/win-64/RulerFlick.exe が見つかりません。先に `npm run build:win` を実行してください。');
+      process.exit(1);
+    }
+  }
+
+  if (pushedCount === 0) {
+    console.error('[ERROR] デプロイ可能なビルド成果物が見つかりません (`npm run build` または `npm run build:win` を実行してください)。');
+    process.exit(1);
+  }
+
+  console.log(`\nSuccessfully deployed to https://${itchUser}.itch.io/${itchGame} !`);
 }
 
 main();

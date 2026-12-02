@@ -104,6 +104,7 @@ export class GameBattleViewModel {
 
   private pointerWorld: Vec2 = { x: 0, y: -12 };
   private pointerScreen: Vec2 = { x: 640, y: 420 };
+  private isTouchInput = false;
   private chargeAnchorLocal: Vec2 = { x: 0, y: 0 };
   private chargeLaunchDirWorld: Vec2 = { x: 0, y: 1 };
   private chargeBendRatio = 0;
@@ -425,9 +426,10 @@ export class GameBattleViewModel {
     this.soundEngine.unlockAndResume();
   }
 
-  public onPointerMove(worldPos: Vec2, screenPos: Vec2): void {
+  public onPointerMove(worldPos: Vec2, screenPos: Vec2, isTouch = false): void {
     this.pointerWorld = worldPos;
     this.pointerScreen = screenPos;
+    this.isTouchInput = isTouch;
   }
 
   public onDraftBoardTap(worldPos: Vec2): boolean {
@@ -446,6 +448,10 @@ export class GameBattleViewModel {
       if (this.activeModal !== 'NONE') {
         this.onUiAction({ type: 'CLOSE_MODAL' });
       }
+      return;
+    }
+    if (key === 'f' || key === 'F') {
+      this.toggleBrowserFullscreen();
       return;
     }
     if (key === 'Tab') {
@@ -503,6 +509,12 @@ export class GameBattleViewModel {
 
       case 'TOGGLE_MUTE': {
         this.soundEngine.toggleMute();
+        break;
+      }
+
+      case 'TOGGLE_FULLSCREEN': {
+        this.soundEngine.playUiClick();
+        this.toggleBrowserFullscreen();
         break;
       }
 
@@ -1671,6 +1683,28 @@ export class GameBattleViewModel {
     this.statusToast = { text, ageSec: 0 };
   }
 
+  private toggleBrowserFullscreen(): void {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const elem = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    try {
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (doc.exitFullscreen) void doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) void doc.webkitExitFullscreen();
+      } else {
+        if (elem.requestFullscreen) void elem.requestFullscreen();
+        else if (elem.webkitRequestFullscreen) void elem.webkitRequestFullscreen();
+      }
+    } catch {
+      this.showToast('お使いのブラウザ枠では全画面が制限されています');
+    }
+  }
+
   private copyToClipboard(text: string): void {
     try {
       void navigator?.clipboard?.writeText(text);
@@ -1890,6 +1924,7 @@ export class GameBattleViewModel {
       cursorState: {
         worldPos: cursorWorldPos,
         screenPos: this.pointerScreen,
+        isTouchInput: this.isTouchInput,
         isPressed: this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING',
         activeAnchorWorld,
         launchDirWorld:

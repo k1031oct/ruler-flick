@@ -76,8 +76,9 @@ FirstGamePackage/
 ## コマンド一覧
 
 ```powershell
-npm run dev          # 開発サーバー起動
-npm run build        # 型チェック＆Web/Android共通ビルド (dist/web/)
+npm run dev          # 開発サーバー起動 (ブラウザで確認)
+npm run build        # 型チェック＆HTML5ブラウザ版ビルド (dist/web/)
 npm run build:win    # Windows 64bit 単一実行ファイル生成 (dist/win-64/RulerFlick.exe)
-npm run deploy       # itch.io へ差分パッチ自動デプロイ
+npm run deploy:web   # itch.io へ HTML5 ブラウザ版のみ即デプロイ (:html5)
+npm run deploy       # itch.io へ HTML5 ブラウザ版 (:html5) ＋ Windows版 (:win-64) 一括デプロイ
 ```

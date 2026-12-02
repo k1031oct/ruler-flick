@@ -1,9 +1,22 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>RULER FLICK</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#14161a" />
+    <meta
+      name="description"
+      content="RULER FLICK V2.5 — えんぴつキャップで定規をしならせて弾き落とす 2.5D/3D 空間パケット物理マイクロゲーム"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141a26'/%3E%3Cg transform='rotate(-22 32 32)'%3E%3Crect x='6' y='24' width='52' height='16' rx='3' fill='%2338bdf8' fill-opacity='0.85' stroke='%23e0f2fe' stroke-width='2'/%3E%3Cline x1='14' y1='24' x2='14' y2='30' stroke='%23fff' stroke-width='2'/%3E%3Cline x1='26' y1='24' x2='26' y2='32' stroke='%23fff' stroke-width='2'/%3E%3Cline x1='38' y1='24' x2='38' y2='30' stroke='%23fff' stroke-width='2'/%3E%3Cline x1='50' y1='24' x2='50' y2='32' stroke='%23fff' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <title>RULER FLICK — 定規戦争 V2.5</title>
     <style>
       * {
         box-sizing: border-box;
@@ -11,25 +24,36 @@
         padding: 0;
         user-select: none;
         -webkit-user-select: none;
+        -webkit-touch-callout: none;
         touch-action: none;
       }
-      html, body {
+      html,
+      body {
         width: 100%;
         height: 100%;
+        height: 100dvh;
         overflow: hidden;
-        background: #14161a;
-        cursor: none;
+        overscroll-behavior: none;
+        background: #12151b;
       }
       #game-canvas {
         display: block;
-        width: 100vw;
-        height: 100vh;
-        cursor: none;
+        width: 100%;
+        height: 100%;
+        outline: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      @media (pointer: fine) {
+        html,
+        body,
+        #game-canvas {
+          cursor: none;
+        }
       }
     </style>
   </head>
   <body>
-    <canvas id="game-canvas"></canvas>
+    <canvas id="game-canvas" tabindex="0"></canvas>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

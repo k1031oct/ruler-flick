@@ -49,10 +49,11 @@ jobs:
           Expand-Archive -Path $butlerZip -DestinationPath $butlerDir -Force
           echo "$butlerDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Deploy to itch.io via butler
+      - name: Deploy HTML5 & Windows builds to itch.io via butler
         env:
           BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
           ITCH_USER: ${{ secrets.ITCH_USER }}
           ITCH_GAME: ${{ vars.ITCH_GAME || 'ruler-flick' }}
           ITCH_CHANNEL: 'win-64'
+          ITCH_WEB_CHANNEL: 'html5'
         run: npm run deploy

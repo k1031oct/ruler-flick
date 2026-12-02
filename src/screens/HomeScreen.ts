@@ -44,11 +44,11 @@ export class HomeScreen {
     ctx.font = '800 11px system-ui, sans-serif';
     ctx.fillText('V2.5', 176, 36);
 
-    // 右上：所持 PT ＆ 装備ランクバッジ ＋ [?] 図解 ＋ ミュート
+    // 右上：所持 PT ＆ 装備ランクバッジ ＋ [⛶] 全画面 ＋ [?] 図解 ＋ [♪] ミュート
     const rankText = `Rank.${state.playerRank}  ★ ${state.playerProfile.points.toLocaleString()} PT`;
     ctx.font = '700 14px system-ui, sans-serif';
-    const ptW = Math.max(168, ctx.measureText(rankText).width + 30);
-    const ptX = vw - ptW - 110;
+    const ptW = Math.max(164, ctx.measureText(rankText).width + 28);
+    const ptX = vw - ptW - 158;
     ctx.fillStyle = 'rgba(18, 25, 38, 0.90)';
     ctx.strokeStyle = '#ffd55e';
     roundRect(ctx, ptX, 14, ptW, 44, 13);
@@ -57,6 +57,11 @@ export class HomeScreen {
     ctx.fillStyle = '#ffe27a';
     ctx.textAlign = 'center';
     ctx.fillText(rankText, ptX + ptW * 0.5, 36.5);
+
+    // [⛶] ブラウザ全画面切替ボタン
+    const fsX = vw - 150;
+    this.drawCircleIconBtn(ctx, fsX, 14, 42, '#62f0b5', '⛶');
+    registerHit(fsX, 14, 42, 42, { type: 'TOGGLE_FULLSCREEN' });
 
     // [?] モーション図解ボタン
     const helpX = vw - 102;

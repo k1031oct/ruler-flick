@@ -38,6 +38,7 @@ export class Renderer implements ViewportCoordinateMapper {
   private viewportW = 1280;
   private viewportH = 760;
   private dpr = 1;
+  private uiScale = 1;
   private pxPerCm = 10;
   private centerX = 640;
   private centerY = 390;
@@ -87,17 +88,25 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   public resize(width: number, height: number, dpr: number): void {
-    this.viewportW = Math.max(360, width);
-    this.viewportH = Math.max(280, height);
+    const rawW = Math.max(280, width);
+    const rawH = Math.max(220, height);
     this.dpr = Math.min(2.5, Math.max(1, dpr));
-    this.canvas.width = Math.floor(this.viewportW * this.dpr);
-    this.canvas.height = Math.floor(this.viewportH * this.dpr);
+    // itch.io 埋め込み小窓 (960x540 / 640x360) やモバイルブラウザでも全UI・モーダルが見切れないよう論理ビューポートを自動スケール
+    const minLogicalW = 920;
+    const minLogicalH = 620;
+    this.uiScale = Math.min(1, rawW / minLogicalW, rawH / minLogicalH);
+    this.viewportW = rawW / this.uiScale;
+    this.viewportH = rawH / this.uiScale;
+    this.canvas.width = Math.floor(rawW * this.dpr);
+    this.canvas.height = Math.floor(rawH * this.dpr);
     this.cachedGridUid = -1;
   }
 
   public screenToWorld(clientX: number, clientY: number): Vec2 {
-    const rx = (clientX - this.centerX) / this.pxPerCm;
-    const ry = -(clientY - this.centerY) / this.pxPerCm;
+    const lx = clientX / this.uiScale;
+    const ly = clientY / this.uiScale;
+    const rx = (lx - this.centerX) / this.pxPerCm;
+    const ry = -(ly - this.centerY) / this.pxPerCm;
     const c = Math.cos(-this.boardRotRad);
     const s = Math.sin(-this.boardRotRad);
     return {
@@ -118,9 +127,11 @@ export class Renderer implements ViewportCoordinateMapper {
   };
 
   public hitTestUi(clientX: number, clientY: number): UiActionPayload | 'BLOCKED' | null {
+    const lx = clientX / this.uiScale;
+    const ly = clientY / this.uiScale;
     for (let i = this.uiHitRegions.length - 1; i >= 0; i--) {
       const r = this.uiHitRegions[i];
-      if (clientX >= r.x && clientX <= r.x + r.w && clientY >= r.y && clientY <= r.y + r.h) {
+      if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) {
         return r.action;
       }
     }
@@ -165,7 +176,7 @@ export class Renderer implements ViewportCoordinateMapper {
     const projectedRulers = this.resolveDisplayedRulers(state);
 
     ctx.save();
-    ctx.scale(this.dpr, this.dpr);
+    ctx.scale(this.dpr * this.uiScale, this.dpr * this.uiScale);
 
     // 1. フロア背景
     this.drawRoomFloorBackground(ctx, state.stageConfig);
@@ -1277,9 +1288,13 @@ export class Renderer implements ViewportCoordinateMapper {
     cursor: PencilCursorRenderState,
     isOverModal: boolean
   ): void {
+    // タッチ端末では指を離している間に鉛筆カーソルが残留して視界を遮らないようドラッグ中のみ描画
+    if (cursor.isTouchInput && !cursor.isPressed && !cursor.isCpuVirtualCap) {
+      return;
+    }
     const pos = cursor.isCpuVirtualCap
       ? this.worldToScreen(cursor.worldPos.x, cursor.worldPos.y)
-      : cursor.screenPos;
+      : { x: cursor.screenPos.x / this.uiScale, y: cursor.screenPos.y / this.uiScale };
     const pId = cursor.pencilSpec.id;
     const cId = cursor.capSpec.id;
     const pStyle = cursor.pencilSpec.style;
@@ -1549,8 +1564,8 @@ export class Renderer implements ViewportCoordinateMapper {
     });
 
     // 中央ステータスバー（ステージ哀愁タイトル・4体乱戦生存状況・手番即時表示）
-    const cw = Math.min(430, this.viewportW - 320);
-    const cx = this.viewportW * 0.5 - cw * 0.5;
+    const cw = Math.min(410, this.viewportW - 360);
+    const cx = this.viewportW * 0.5 - cw * 0.5 - 24;
     const actorAccent = OWNER_ACCENT[state.activeActor] ?? '#58c4ff';
     ctx.fillStyle = 'rgba(14, 20, 30, 0.90)';
     ctx.strokeStyle = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? '#58c4ff' : 'rgba(255,255,255,0.22)';
@@ -1587,19 +1602,22 @@ export class Renderer implements ViewportCoordinateMapper {
     ctx.font = '700 10.5px system-ui, sans-serif';
     ctx.fillText(subTurnStr, cx + cw * 0.5, topY + 31);
 
-    // 右上ボタン群: [🔬 研究] [ℹ] [?] [♪]
-    const mx = this.viewportW - 52;
+    // 右上ボタン群: [🔬 研究] [ℹ] [⛶] [?] [♪]
+    const mx = this.viewportW - 50;
     this.drawActionBtn(ctx, mx, topY, 38, h, state.isMuted ? '✕' : '♪', false, '#9ee0ff', {
       type: 'TOGGLE_MUTE'
     });
-    this.drawActionBtn(ctx, mx - 46, topY, 40, h, '?', false, '#ffd166', {
+    this.drawActionBtn(ctx, mx - 44, topY, 38, h, '?', false, '#ffd166', {
       type: 'OPEN_MODAL',
       modal: 'TUTORIAL'
     });
-    this.drawActionBtn(ctx, mx - 92, topY, 40, h, 'ℹ', state.showAllCallouts, '#7bf0ff', {
+    this.drawActionBtn(ctx, mx - 88, topY, 38, h, '⛶', false, '#62f0b5', {
+      type: 'TOGGLE_FULLSCREEN'
+    });
+    this.drawActionBtn(ctx, mx - 132, topY, 38, h, 'ℹ', state.showAllCallouts, '#7bf0ff', {
       type: 'TOGGLE_CALLOUTS'
     });
-    this.drawActionBtn(ctx, mx - 184, topY, 86, h, '🔬 研究', state.activeModal === 'RESEARCH', '#62f0b5', {
+    this.drawActionBtn(ctx, mx - 220, topY, 82, h, '🔬 研究', state.activeModal === 'RESEARCH', '#62f0b5', {
       type: 'OPEN_MODAL',
       modal: 'RESEARCH'
     });
