@@ -45,6 +45,7 @@ export type UiActionPayload =
   | { readonly type: 'RESEARCH_TOGGLE_LAYER'; readonly layer: 'PRESSURE' | 'WIND_WET' | 'TRAJECTORY' }
   | { readonly type: 'SHARE_REPLAY_URL' }
   | { readonly type: 'EXPORT_BEST_GIF' }
+  | { readonly type: 'SHARE_TO_X' }
   | { readonly type: 'REMATCH_OR_NEXT'; readonly nextStage: boolean };
 
 export interface ViewportCoordinateMapper {

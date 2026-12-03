@@ -1,5 +1,6 @@
 import type { FiveStageStats } from '../data/StationeryCatalog';
 import type { UiActionPayload } from '../input/SnapController';
+import { SERIES_COLORS, SERIES_FONTS } from '../ui/SeriesShell';
 import type { FloatingCalloutItem, GameBattleUiState } from '../viewmodel/GameBattleUiState';
 
 export type RegisterHitFn = (x: number, y: number, w: number, h: number, action: UiActionPayload | 'BLOCKED') => void;
@@ -38,12 +39,12 @@ export class TutorialOverlay {
     const my = (vh - mh) * 0.5 + 10;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 16, 0.76)';
+    ctx.fillStyle = SERIES_COLORS.bgBackdrop;
     ctx.fillRect(0, 0, vw, vh);
     registerHit(mx, my, mw, mh, 'BLOCKED');
 
-    ctx.fillStyle = 'rgba(14, 20, 30, 0.98)';
-    ctx.strokeStyle = 'rgba(110, 205, 255, 0.48)';
+    ctx.fillStyle = SERIES_COLORS.bgSurfaceAlpha;
+    ctx.strokeStyle = SERIES_COLORS.borderChalkStrong;
     ctx.lineWidth = 2;
     roundRect(ctx, mx, my, mw, mh, 18);
     ctx.fill();
@@ -56,12 +57,11 @@ export class TutorialOverlay {
     const tab1X = mx + mw * 0.5 - tabW - 10;
     const tab2X = mx + mw * 0.5 + 10;
 
-    this.drawIconTabButton(ctx, tab1X, tabY, tabW, tabH, state.tutorialTab === 'CONTROLS', '#58c4ff', () => {
-      // 鉛筆＋定規シンボル
-      ctx.fillStyle = '#58c4ff';
+    this.drawIconTabButton(ctx, tab1X, tabY, tabW, tabH, state.tutorialTab === 'CONTROLS', SERIES_COLORS.accentPhysics, () => {
+      ctx.fillStyle = SERIES_COLORS.accentPhysics;
       roundRect(ctx, tab1X + 34, tabY + 22, 54, 11, 2);
       ctx.fill();
-      ctx.strokeStyle = '#ffd166';
+      ctx.strokeStyle = SERIES_COLORS.accentPrimary;
       ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(tab1X + 90, tabY + 26);
@@ -70,23 +70,22 @@ export class TutorialOverlay {
     });
     registerHit(tab1X, tabY, tabW, tabH, { type: 'SET_TUTORIAL_TAB', tab: 'CONTROLS' });
 
-    this.drawIconTabButton(ctx, tab2X, tabY, tabW, tabH, state.tutorialTab === 'PHENOMENA', '#ffd166', () => {
-      // 風・水滴・太陽・波紋の4ドットシンボル
+    this.drawIconTabButton(ctx, tab2X, tabY, tabW, tabH, state.tutorialTab === 'PHENOMENA', SERIES_COLORS.accentPrimary, () => {
       const cx = tab2X + tabW * 0.5;
       const cy = tabY + tabH * 0.5;
-      ctx.fillStyle = '#58d5ff';
+      ctx.fillStyle = SERIES_COLORS.accentPhysics;
       ctx.beginPath();
       ctx.arc(cx - 24, cy, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#ff8a65';
+      ctx.fillStyle = SERIES_COLORS.accentDanger;
       ctx.beginPath();
       ctx.arc(cx - 8, cy, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#7bf0ff';
+      ctx.fillStyle = SERIES_COLORS.accentSuccess;
       ctx.beginPath();
       ctx.arc(cx + 8, cy, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#ffd966';
+      ctx.fillStyle = SERIES_COLORS.accentPrimary;
       ctx.beginPath();
       ctx.arc(cx + 24, cy, 6, 0, Math.PI * 2);
       ctx.fill();
@@ -96,10 +95,12 @@ export class TutorialOverlay {
     // 右上閉じるボタン (✕ ベクター線のみ)
     const closeX = mx + mw - 46;
     const closeY = my + 14;
-    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
+    ctx.strokeStyle = SERIES_COLORS.borderChalk;
     roundRect(ctx, closeX, closeY, 34, 34, 9);
     ctx.fill();
-    ctx.strokeStyle = '#e5eefc';
+    ctx.stroke();
+    ctx.strokeStyle = SERIES_COLORS.textPrimary;
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -162,8 +163,8 @@ export class TutorialOverlay {
     drawIcon: () => void
   ): void {
     ctx.save();
-    ctx.fillStyle = active ? 'rgba(38, 76, 114, 0.92)' : 'rgba(20, 28, 40, 0.85)';
-    ctx.strokeStyle = active ? accent : 'rgba(255,255,255,0.18)';
+    ctx.fillStyle = active ? SERIES_COLORS.bgElevated : SERIES_COLORS.bgPrimary;
+    ctx.strokeStyle = active ? accent : SERIES_COLORS.borderChalk;
     ctx.lineWidth = active ? 2 : 1.2;
     roundRect(ctx, x, y, w, h, 11);
     ctx.fill();
@@ -174,17 +175,16 @@ export class TutorialOverlay {
 
   private drawPlayCheckButton(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
     ctx.save();
-    ctx.fillStyle = 'rgba(28, 124, 92, 0.94)';
-    ctx.strokeStyle = '#62f5b8';
+    ctx.fillStyle = SERIES_COLORS.accentSuccess;
+    ctx.strokeStyle = SERIES_COLORS.textPrimary;
     ctx.lineWidth = 2;
     roundRect(ctx, x, y, w, h, 11);
     ctx.fill();
     ctx.stroke();
 
-    // ▶ プレイ三角アイコン
     const cx = x + w * 0.5;
     const cy = y + h * 0.5;
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
     ctx.beginPath();
     ctx.moveTo(cx - 8, cy - 10);
     ctx.lineTo(cx + 12, cy);
@@ -208,7 +208,7 @@ export class TutorialOverlay {
     const t = (clock % 4.2) / 4.2; // 0..1
 
     ctx.save();
-    ctx.fillStyle = '#1b212b';
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
     roundRect(ctx, x, y, w, h, 14);
     ctx.fill();
     ctx.clip();
@@ -714,32 +714,38 @@ export class TutorialOverlay {
       ctx.lineTo(cardX + (target.x > cardX + cardW * 0.5 ? cardW : 0), cardY + cardH * 0.5);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(11, 16, 25, 0.94)';
+      ctx.fillStyle = SERIES_COLORS.bgSurfaceAlpha;
       roundRect(ctx, cardX, cardY, cardW, cardH, 10);
       ctx.fill();
       ctx.stroke();
 
-      // アイコンドット ＋ アイテム名
       ctx.fillStyle = item.accentColor;
       ctx.beginPath();
       ctx.arc(cardX + 14, cardY + 17, 5, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#f2f7ff';
-      ctx.font = '700 12px system-ui, sans-serif';
+      ctx.fillStyle = SERIES_COLORS.textPrimary;
+      ctx.font = `700 12px ${SERIES_FONTS.sans}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(item.title, cardX + 24, cardY + 17.5);
 
       let nextY = cardY + 32;
       if (item.stats5) {
-        TutorialOverlay.drawMiniFiveStatsBars(ctx, cardX + 12, nextY, cardW - 24, item.stats5, item.accentColor);
+        TutorialOverlay.drawMiniFiveStatsBars(
+          ctx,
+          cardX + 12,
+          nextY,
+          cardW - 24,
+          item.stats5,
+          SERIES_COLORS.accentPrimary
+        );
         nextY += 68;
       }
 
       if (jokeLines.length > 0) {
-        ctx.fillStyle = '#b8cfe8';
-        ctx.font = '10.5px system-ui, sans-serif';
+        ctx.fillStyle = SERIES_COLORS.textSecondary;
+        ctx.font = `10.5px ${SERIES_FONTS.sans}`;
         jokeLines.forEach((ln, li) => {
           ctx.fillText(ln, cardX + 12, nextY + 6 + li * 14);
         });
@@ -749,7 +755,7 @@ export class TutorialOverlay {
   }
 
   /**
-   * 5段階スペックバー（重量・滑り・しなり・回転・耐吸着）をコンパクトに描画する共通ヘルパー
+   * 5段階スペックバー（重量・滑り・しなり・回転・耐吸着）を黒板チョーク調で描画する共通ヘルパー
    */
   public static drawMiniFiveStatsBars(
     ctx: CanvasRenderingContext2D,
@@ -770,17 +776,17 @@ export class TutorialOverlay {
     const segW = (w - 24) / 5 - 3;
 
     ctx.save();
-    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.font = `700 10px ${SERIES_FONTS.mono}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
     rows.forEach(([label, val], ri) => {
       const ry = y + ri * 13;
-      ctx.fillStyle = 'rgba(195, 215, 238, 0.85)';
+      ctx.fillStyle = SERIES_COLORS.textSecondary;
       ctx.fillText(label, x, ry + 4.5);
 
       for (let s = 0; s < 5; s++) {
-        ctx.fillStyle = s < val ? accent : 'rgba(255,255,255,0.12)';
+        ctx.fillStyle = s < val ? accent : 'rgba(244, 241, 234, 0.14)';
         roundRect(ctx, barLeft + s * (segW + 3), ry, segW, 8, 2);
         ctx.fill();
       }

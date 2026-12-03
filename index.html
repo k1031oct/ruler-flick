@@ -6,18 +6,30 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#14161a" />
+    <meta name="theme-color" content="#1B2A24" />
     <meta
       name="description"
-      content="RULER FLICK V2.5 — えんぴつキャップで定規をしならせて弾き落とす 2.5D/3D 空間パケット物理マイクロゲーム"
+      content="RULER FLICK [SERIES 01/06] — 黒板×昭和ノスタルジー×4D空間パケット物理マイクロゲーム"
     />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141a26'/%3E%3Cg transform='rotate(-22 32 32)'%3E%3Crect x='6' y='24' width='52' height='16' rx='3' fill='%2338bdf8' fill-opacity='0.85' stroke='%23e0f2fe' stroke-width='2'/%3E%3Cline x1='14' y1='24' x2='14' y2='30' stroke='%23fff' stroke-width='2'/%3E%3Cline x1='26' y1='24' x2='26' y2='32' stroke='%23fff' stroke-width='2'/%3E%3Cline x1='38' y1='24' x2='38' y2='30' stroke='%23fff' stroke-width='2'/%3E%3Cline x1='50' y1='24' x2='50' y2='32' stroke='%23fff' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231B2A24' stroke='%23F4F1EA' stroke-opacity='0.4' stroke-width='2'/%3E%3Cg transform='rotate(-22 32 32)'%3E%3Crect x='6' y='24' width='52' height='16' rx='3' fill='%234CC9F0' fill-opacity='0.88' stroke='%23F4F1EA' stroke-width='2'/%3E%3Cline x1='14' y1='24' x2='14' y2='30' stroke='%23F4F1EA' stroke-width='2'/%3E%3Cline x1='26' y1='24' x2='26' y2='32' stroke='%23F4F1EA' stroke-width='2'/%3E%3Cline x1='38' y1='24' x2='38' y2='30' stroke='%23F4F1EA' stroke-width='2'/%3E%3Cline x1='50' y1='24' x2='50' y2='32' stroke='%23F4F1EA' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E"
     />
-    <title>RULER FLICK — 定規戦争 V2.5</title>
+    <title>RULER FLICK [01/06] — SURREAL SCHOOL LAB</title>
     <style>
+      :root {
+        --bg-primary: #1B2A24;
+        --bg-surface: #24362F;
+        --bg-elevated: #2F453C;
+        --text-primary: #F4F1EA;
+        --text-secondary: #B8C4BE;
+        --border-chalk: rgba(244, 241, 234, 0.28);
+        --accent-primary: #F2B705;
+        --accent-danger: #E05A47;
+        --accent-physics: #4CC9F0;
+        --accent-success: #52B788;
+      }
       * {
         box-sizing: border-box;
         margin: 0;
@@ -34,7 +46,9 @@
         height: 100dvh;
         overflow: hidden;
         overscroll-behavior: none;
-        background: #12151b;
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-family: 'Hiragino Maru Gothic ProN', 'BIZ UDGothic', 'Yu Gothic UI', system-ui, sans-serif;
       }
       #game-canvas {
         display: block;

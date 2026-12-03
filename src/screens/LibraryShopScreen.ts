@@ -1,18 +1,8 @@
 import { isCatalogItemAvailableInCurrentEdition } from '../data/EditionConfig';
 import type { FiveStageStats, StationeryCategory } from '../data/StationeryCatalog';
+import { chalkRoundRect, SERIES_COLORS, SERIES_FONTS, SeriesShell } from '../ui/SeriesShell';
 import type { GameBattleUiState } from '../viewmodel/GameBattleUiState';
 import { TutorialOverlay, type RegisterHitFn } from './TutorialOverlay';
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
 
 function wrapJapaneseLines(text: string, maxCharsPerLine: number, maxLines: number): string[] {
   const lines: string[] = [];
@@ -30,7 +20,8 @@ function wrapJapaneseLines(text: string, maxCharsPerLine: number, maxLines: numb
 }
 
 /**
- * 購買部＆図鑑画面（定規11種・表面スキン7種・鉛筆7種・キャップ7種 ＋ 5段階スペックバー ＆ ブラックジョーク解説）
+ * 購買部＆闇文具カタログ画面
+ * シリーズ共通デザイン（黒板スレート #24362F × 生成りチョーク線画 × 黄チョークゲージ × 赤ペン検印バッジ）準拠
  */
 export class LibraryShopScreen {
   public drawModal(
@@ -46,87 +37,83 @@ export class LibraryShopScreen {
     const my = (vh - mh) * 0.5 + 4;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 16, 0.80)';
+    ctx.fillStyle = SERIES_COLORS.bgBackdrop;
     ctx.fillRect(0, 0, vw, vh);
     registerHit(mx, my, mw, mh, 'BLOCKED');
 
-    ctx.fillStyle = 'rgba(14, 20, 30, 0.98)';
-    ctx.strokeStyle = 'rgba(98, 240, 181, 0.48)';
-    ctx.lineWidth = 1.8;
-    roundRect(ctx, mx, my, mw, mh, 16);
-    ctx.fill();
-    ctx.stroke();
+    SeriesShell.drawChalkPanel(ctx, mx, my, mw, mh, 16, SERIES_COLORS.borderChalkStrong, SERIES_COLORS.bgSurfaceAlpha);
 
     // ヘッダー
-    ctx.fillStyle = '#eef6ff';
-    ctx.font = '800 16px system-ui, sans-serif';
+    ctx.fillStyle = SERIES_COLORS.textPrimary;
+    ctx.font = `800 16px ${SERIES_FONTS.sans}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
+    ctx.fillText('🏫 校内購買部・闇文具カタログ', mx + 22, my + 24);
+
+    ctx.fillStyle = SERIES_COLORS.accentPrimary;
+    ctx.font = `700 13px ${SERIES_FONTS.mono}`;
     ctx.fillText(
-      `🏫 校内購買部・闇文具カタログ   |   Rank.${state.playerRank}   ★ ${state.playerProfile.points.toLocaleString()} PT`,
-      mx + 22,
-      my + 24
+      `[RANK.${state.playerRank} | ★ ${state.playerProfile.points.toLocaleString()} PT]`,
+      mx + 264,
+      my + 24.5
     );
 
     if (state.isWebTrial) {
-      const dlBtnW = 196;
-      const dlBtnX = mx + mw - dlBtnW - 54;
-      ctx.fillStyle = 'rgba(217, 119, 6, 0.92)';
-      ctx.strokeStyle = '#fde68a';
-      ctx.lineWidth = 1.4;
-      roundRect(ctx, dlBtnX, my + 8, dlBtnW, 32, 8);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '800 11.5px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('📥 全32種解放の完全版を入手', dlBtnX + dlBtnW * 0.5, my + 24.5);
-      registerHit(dlBtnX, my + 8, dlBtnW, 32, {
-        type: 'OPEN_UPGRADE_MODAL',
-        reason: '購買部の限定カオス闇文具（全32種フル解放）'
-      });
+      SeriesShell.drawChalkButton(
+        ctx,
+        mx + mw - 248,
+        my + 8,
+        192,
+        32,
+        '📥 全32種解放の無料本編DL',
+        { active: true, accent: SERIES_COLORS.accentPrimary, fontSize: 11 },
+        {
+          type: 'OPEN_UPGRADE_MODAL',
+          reason: '購買部の全32種カオス闇文具フル解放（本編無料 $0）'
+        },
+        registerHit
+      );
     }
 
     // 閉じる [✕]
-    const cx = mx + mw - 44;
-    const cy = my + 8;
-    ctx.fillStyle = 'rgba(255,255,255,0.1)';
-    roundRect(ctx, cx, cy, 32, 32, 8);
-    ctx.fill();
-    ctx.fillStyle = '#e5eefc';
-    ctx.font = '700 15px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('✕', cx + 16, cy + 16.5);
-    registerHit(cx, cy, 32, 32, { type: 'CLOSE_MODAL' });
+    SeriesShell.drawChalkButton(
+      ctx,
+      mx + mw - 44,
+      my + 8,
+      32,
+      32,
+      '✕',
+      { active: false, accent: SERIES_COLORS.accentDanger, fontSize: 14 },
+      { type: 'CLOSE_MODAL' },
+      registerHit
+    );
 
-    // 4カテゴリタブ (定規11 / スキン7 / 鉛筆7 / キャップ7)
+    // 4カテゴリタブ
     const tabs: Array<{ cat: StationeryCategory; label: string; accent: string }> = [
-      { cat: 'RULERS', label: `📏 定規・凶器 (${state.catalogRulers.length})`, accent: '#58c4ff' },
-      { cat: 'SKINS', label: `🎨 落書き・塗装 (${state.catalogSkins.length})`, accent: '#e879f9' },
-      { cat: 'PENCILS', label: `✏ 弾き棒 (${state.catalogPencils.length})`, accent: '#ffd166' },
-      { cat: 'CAPS', label: `🧢 先端キャップ (${state.catalogCaps.length})`, accent: '#62f0b5' }
+      { cat: 'RULERS', label: `📏 定規・凶器 (${state.catalogRulers.length})`, accent: SERIES_COLORS.accentPhysics },
+      { cat: 'SKINS', label: `🎨 落書き・塗装 (${state.catalogSkins.length})`, accent: SERIES_COLORS.accentDanger },
+      { cat: 'PENCILS', label: `✏ 弾き棒 (${state.catalogPencils.length})`, accent: SERIES_COLORS.accentPrimary },
+      { cat: 'CAPS', label: `🧢 先端キャップ (${state.catalogCaps.length})`, accent: SERIES_COLORS.accentSuccess }
     ];
     const tabW = (mw - 48 - 24) / 4;
     const tabY = my + 44;
 
     tabs.forEach((t, i) => {
       const tx = mx + 24 + i * (tabW + 8);
-      const active = state.shopCategory === t.cat;
-      ctx.fillStyle = active ? 'rgba(38, 72, 108, 0.94)' : 'rgba(20, 28, 40, 0.86)';
-      ctx.strokeStyle = active ? t.accent : 'rgba(255,255,255,0.16)';
-      ctx.lineWidth = active ? 1.8 : 1.1;
-      roundRect(ctx, tx, tabY, tabW, 34, 9);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = active ? '#ffffff' : '#cfe2f8';
-      ctx.font = '700 12px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(t.label, tx + tabW * 0.5, tabY + 17.5);
-      registerHit(tx, tabY, tabW, 34, { type: 'SET_SHOP_CATEGORY', category: t.cat });
+      SeriesShell.drawChalkButton(
+        ctx,
+        tx,
+        tabY,
+        tabW,
+        34,
+        t.label,
+        { active: state.shopCategory === t.cat, accent: t.accent, fontSize: 12 },
+        { type: 'SET_SHOP_CATEGORY', category: t.cat },
+        registerHit
+      );
     });
 
-    // アイテムリスト (3列 × 4行グリッド：最大12アイテムが一望可能)
+    // アイテムリスト (3列 × 4行グリッド)
     const listY = tabY + 44;
     const padX = 20;
     const gapX = 10;
@@ -161,7 +148,7 @@ export class LibraryShopScreen {
           owned: state.playerProfile.ownedRulers.includes(r.id),
           equipped: state.playerProfile.equippedRulerId === r.id,
           stats5: r.stats5,
-          swatchColor: r.isDualBevel ? '#38e8ff' : r.isCombTeeth ? '#f472b6' : '#58c4ff',
+          swatchColor: r.isDualBevel ? SERIES_COLORS.accentPhysics : r.isCombTeeth ? SERIES_COLORS.accentDanger : SERIES_COLORS.accentPrimary,
           jokeDesc: r.jokeDesc,
           badge: r.isDualBevel ? '両面斜め' : r.isCombTeeth ? '空気層0%' : undefined
         });
@@ -217,29 +204,33 @@ export class LibraryShopScreen {
       const ix = mx + padX + col * (colW + gapX);
       const iy = listY + row * (rowH + gapY);
 
-      ctx.fillStyle = it.equipped ? 'rgba(24, 54, 84, 0.96)' : 'rgba(19, 26, 39, 0.93)';
-      ctx.strokeStyle = it.equipped ? '#58d5ff' : it.owned ? 'rgba(130, 200, 255, 0.35)' : 'rgba(255,255,255,0.12)';
-      ctx.lineWidth = it.equipped ? 2 : 1.1;
-      roundRect(ctx, ix, iy, colW, rowH, 10);
+      ctx.fillStyle = it.equipped ? SERIES_COLORS.bgElevated : SERIES_COLORS.bgPrimary;
+      ctx.strokeStyle = it.equipped
+        ? SERIES_COLORS.accentDanger
+        : it.owned
+          ? SERIES_COLORS.borderChalkStrong
+          : SERIES_COLORS.borderChalk;
+      ctx.lineWidth = it.equipped ? 2.0 : 1.1;
+      chalkRoundRect(ctx, ix, iy, colW, rowH, 10);
       ctx.fill();
       ctx.stroke();
 
-      // 左上カラースウォッチ
+      // 左上スウォッチ
       ctx.fillStyle = it.swatchColor;
-      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+      ctx.strokeStyle = SERIES_COLORS.textPrimary;
       ctx.lineWidth = 1;
-      roundRect(ctx, ix + 8, iy + 8, 18, 18, 5);
+      chalkRoundRect(ctx, ix + 8, iy + 8, 18, 18, 5);
       ctx.fill();
       ctx.stroke();
 
       // アイテム名
-      ctx.fillStyle = '#f2f7ff';
-      ctx.font = '800 11.5px system-ui, sans-serif';
+      ctx.fillStyle = SERIES_COLORS.textPrimary;
+      ctx.font = `800 11.5px ${SERIES_FONTS.sans}`;
       ctx.textAlign = 'left';
       const titleStr = state.shopCategory === 'SKINS' ? it.name : `Lv.${it.rank} ${it.name}`;
       ctx.fillText(titleStr.slice(0, 15), ix + 31, iy + 17.5);
 
-      // 右上 購入/装備ボタン（テストプレイ版ロック対象は 🔒 DL版 ボタン）
+      // 右上 採点赤ペン検印バッジ（装備中）/ 購入ボタン
       const isTrialLocked = !isCatalogItemAvailableInCurrentEdition(state.shopCategory, it.id);
       const bw = 74;
       const bh = 24;
@@ -247,54 +238,61 @@ export class LibraryShopScreen {
       const by = iy + 6;
       const canAfford = state.playerProfile.points >= it.pricePt;
       const label = isTrialLocked
-        ? '🔒 DL版'
+        ? '🔒 本編DL'
         : it.equipped
-          ? '✓装備中'
+          ? '◎ 装備中'
           : it.owned
             ? '装備'
             : `${it.pricePt}PT`;
 
       ctx.fillStyle = isTrialLocked
-        ? 'rgba(120, 74, 14, 0.92)'
+        ? 'rgba(47, 69, 60, 0.9)'
         : it.equipped
-          ? 'rgba(42, 138, 198, 0.95)'
+          ? 'rgba(224, 90, 71, 0.24)'
           : it.owned
-            ? 'rgba(36, 72, 108, 0.92)'
+            ? SERIES_COLORS.bgSurface
             : canAfford
-              ? 'rgba(176, 122, 18, 0.95)'
-              : 'rgba(38, 44, 54, 0.82)';
+              ? 'rgba(242, 183, 5, 0.22)'
+              : 'rgba(27, 42, 36, 0.6)';
       ctx.strokeStyle = isTrialLocked
-        ? '#fbbf24'
+        ? SERIES_COLORS.accentPrimary
         : it.equipped
-          ? '#88e2ff'
+          ? SERIES_COLORS.accentDanger
           : it.owned
-            ? '#58c4ff'
+            ? SERIES_COLORS.accentSuccess
             : canAfford
-              ? '#ffe066'
-              : 'rgba(255,255,255,0.15)';
-      roundRect(ctx, bx, by, bw, bh, 6);
+              ? SERIES_COLORS.accentPrimary
+              : SERIES_COLORS.borderChalk;
+      ctx.lineWidth = 1.3;
+      chalkRoundRect(ctx, bx, by, bw, bh, 6);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isTrialLocked ? '#fef08a' : !it.owned && !canAfford ? 'rgba(180,190,205,0.5)' : '#ffffff';
-      ctx.font = '700 10.5px system-ui, sans-serif';
+      ctx.fillStyle = isTrialLocked
+        ? SERIES_COLORS.accentPrimary
+        : it.equipped
+          ? '#ffb4a9'
+          : !it.owned && !canAfford
+            ? 'rgba(184, 196, 190, 0.45)'
+            : SERIES_COLORS.textPrimary;
+      ctx.font = `700 10.5px ${SERIES_FONTS.mono}`;
       ctx.textAlign = 'center';
       ctx.fillText(label, bx + bw * 0.5, by + bh * 0.5 + 0.5);
 
-      // 中段〜下段：左側に5段階スペックミニバー、右側にシュールなブラックジョーク解説(2〜3行)
+      // 5段階チョークスペックバー ＋ ブラックジョーク解説
       if (it.stats5) {
-        TutorialOverlay.drawMiniFiveStatsBars(ctx, ix + 8, iy + 33, 98, it.stats5, '#58c4ff');
+        TutorialOverlay.drawMiniFiveStatsBars(ctx, ix + 8, iy + 33, 98, it.stats5, SERIES_COLORS.accentPrimary);
         const descLines = wrapJapaneseLines(it.jokeDesc, 13, 4);
-        ctx.fillStyle = '#bfd4ec';
-        ctx.font = '10px system-ui, sans-serif';
+        ctx.fillStyle = SERIES_COLORS.textSecondary;
+        ctx.font = `10px ${SERIES_FONTS.sans}`;
         ctx.textAlign = 'left';
         descLines.forEach((ln, li) => {
           ctx.fillText(ln, ix + 114, iy + 40 + li * 13);
         });
       } else {
         const descLines = wrapJapaneseLines(it.jokeDesc, 22, 3);
-        ctx.fillStyle = '#c8dcf4';
-        ctx.font = '10.5px system-ui, sans-serif';
+        ctx.fillStyle = SERIES_COLORS.textSecondary;
+        ctx.font = `10.5px ${SERIES_FONTS.sans}`;
         ctx.textAlign = 'left';
         descLines.forEach((ln, li) => {
           ctx.fillText(ln, ix + 10, iy + 44 + li * 15);
@@ -302,11 +300,12 @@ export class LibraryShopScreen {
       }
 
       if (it.badge) {
-        ctx.fillStyle = 'rgba(255, 214, 102, 0.18)';
-        roundRect(ctx, ix + colW - 64, iy + rowH - 18, 58, 14, 4);
-        ctx.fill();
-        ctx.fillStyle = '#ffd666';
-        ctx.font = '700 9px system-ui, sans-serif';
+        ctx.strokeStyle = SERIES_COLORS.accentDanger;
+        ctx.lineWidth = 1;
+        chalkRoundRect(ctx, ix + colW - 64, iy + rowH - 18, 58, 14, 4);
+        ctx.stroke();
+        ctx.fillStyle = SERIES_COLORS.accentDanger;
+        ctx.font = `700 9px ${SERIES_FONTS.mono}`;
         ctx.textAlign = 'center';
         ctx.fillText(it.badge, ix + colW - 35, iy + rowH - 10.5);
       }

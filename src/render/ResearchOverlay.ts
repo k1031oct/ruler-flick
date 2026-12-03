@@ -1,27 +1,17 @@
 import type { ResearchFrameSnapshot } from '../core/ReplayEngine';
 import type { SpatialPacketGrid } from '../core/SpatialPacketGrid';
 import type { RegisterHitFn } from '../screens/TutorialOverlay';
+import { chalkRoundRect, SERIES_COLORS, SERIES_FONTS, SeriesShell } from '../ui/SeriesShell';
 import type { GameBattleUiState } from '../viewmodel/GameBattleUiState';
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 /**
- * 空間演算「研究モード（Research & Replay Analyzer）」
- * 0.25xスロー・コマ送り・シークバー操作、および空気圧ヒートマップ・気流結露ベクトル・運動軌跡レイヤーを描画する
+ * シリーズ共通「物理観測計器モード（ResearchOverlay）」
+ * (`00_共通デザインガイドライン_SERIES_DESIGN_SYSTEM` Sec 1.3 完全準拠)
+ * ・気圧偏差：青(#4CC9F0)〜赤(#E05A47)のヒートマップ表示
+ * ・運動量フロー：水色チョーク(--accent-physics)の流線矢印ベクトル
+ * ・下部黒板計器ドック：シークバー・スロー・URL共有・GIF保存・Xポスト統合
  */
 export class ResearchOverlay {
-  /**
-   * 机面上に研究モードの科学可視化レイヤーをオーバーレイ描画する
-   */
   public drawWorldAnalysisLayers(
     ctx: CanvasRenderingContext2D,
     state: GameBattleUiState,
@@ -36,7 +26,7 @@ export class ResearchOverlay {
 
     ctx.save();
 
-    // 1. 空気圧・表面流体ヒートマップ (正圧エアクッション=シアン / 負圧急停止・傷=マゼンタ)
+    // 1. 気圧偏差ヒートマップ（正圧エアクッション＝水色チョーク #4CC9F0 / 負圧急ブレーキ・傷＝赤ペン朱色 #E05A47）
     if (res.showPressureHeatmap) {
       const step = 3;
       const boxPx = grid.cellSize * step * pxPerCm;
@@ -50,10 +40,10 @@ export class ResearchOverlay {
           const scr = worldToScreen(wx, wy);
 
           if (rough >= 0.46) {
-            ctx.fillStyle = `rgba(255, 56, 168, ${Math.min(0.45, rough * 0.45)})`;
+            ctx.fillStyle = `rgba(224, 90, 71, ${Math.min(0.48, rough * 0.48)})`;
             ctx.fillRect(scr.x - boxPx * 0.5, scr.y - boxPx * 0.5, boxPx, boxPx);
-          } else if (gloss > 0.8) {
-            ctx.fillStyle = `rgba(56, 224, 255, ${(gloss - 0.75) * 0.55})`;
+          } else if (gloss > 0.78) {
+            ctx.fillStyle = `rgba(76, 201, 240, ${(gloss - 0.72) * 0.55})`;
             ctx.fillRect(scr.x - boxPx * 0.5, scr.y - boxPx * 0.5, boxPx, boxPx);
           }
         }
@@ -63,15 +53,15 @@ export class ResearchOverlay {
         for (const rl of curFrame.rulers) {
           const scr = worldToScreen(rl.pos.x, rl.pos.y);
           if (rl.airRatio > 0.2) {
-            ctx.strokeStyle = `rgba(64, 240, 255, ${0.4 + rl.airRatio * 0.55})`;
-            ctx.lineWidth = 3;
+            ctx.strokeStyle = `rgba(76, 201, 240, ${0.45 + rl.airRatio * 0.5})`;
+            ctx.lineWidth = 2.8;
             ctx.beginPath();
             ctx.arc(scr.x, scr.y, (3.5 + rl.airRatio * 4.5) * pxPerCm, 0, Math.PI * 2);
             ctx.stroke();
           }
           if (rl.negSnapRatio > 0.2) {
-            ctx.strokeStyle = `rgba(255, 64, 180, ${0.45 + rl.negSnapRatio * 0.5})`;
-            ctx.lineWidth = 3;
+            ctx.strokeStyle = `rgba(224, 90, 71, ${0.5 + rl.negSnapRatio * 0.5})`;
+            ctx.lineWidth = 2.8;
             ctx.beginPath();
             ctx.arc(scr.x, scr.y, (3.0 + rl.negSnapRatio * 3.5) * pxPerCm, 0, Math.PI * 2);
             ctx.stroke();
@@ -80,7 +70,7 @@ export class ResearchOverlay {
       }
     }
 
-    // 2. 気流ベクトル矢印 ＆ 結露張力・サーマル温度マップ
+    // 2. 気流流線ベクトル（水色チョーク #4CC9F0）＆ 表面張力・熱分布マップ
     if (res.showWindCondensationMap) {
       const step = 8;
       for (let r = 4; r < grid.rows; r += step) {
@@ -93,12 +83,12 @@ export class ResearchOverlay {
           const film = grid.condensation[idx];
           const temp = grid.temperature[idx];
           if (film > 0.2) {
-            ctx.fillStyle = `rgba(80, 220, 255, ${film * 0.5})`;
+            ctx.fillStyle = `rgba(76, 201, 240, ${film * 0.55})`;
             ctx.beginPath();
             ctx.arc(scr.x, scr.y, 5, 0, Math.PI * 2);
             ctx.fill();
           } else if (temp > 0.62) {
-            ctx.fillStyle = `rgba(255, 200, 64, ${(temp - 0.55) * 0.7})`;
+            ctx.fillStyle = `rgba(242, 183, 5, ${(temp - 0.55) * 0.72})`;
             ctx.beginPath();
             ctx.arc(scr.x, scr.y, 4.5, 0, Math.PI * 2);
             ctx.fill();
@@ -108,9 +98,9 @@ export class ResearchOverlay {
           const wvy = grid.windY[idx];
           const mag = Math.hypot(wvx, wvy);
           if (mag > 0.12) {
-            const end = worldToScreen(wx + wvx * 1.4, wy + wvy * 1.4);
-            ctx.strokeStyle = 'rgba(225, 245, 255, 0.65)';
-            ctx.lineWidth = 1.4;
+            const end = worldToScreen(wx + wvx * 1.5, wy + wvy * 1.5);
+            ctx.strokeStyle = 'rgba(76, 201, 240, 0.78)';
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.moveTo(scr.x, scr.y);
             ctx.lineTo(end.x, end.y);
@@ -120,17 +110,18 @@ export class ResearchOverlay {
       }
     }
 
-    // 3. 重心軌跡 ＆ 運動速度ベクトル ＆ 回転角速度表示 (4体乱戦 P1..P4 対応)
+    // 3. 運動量フロー流線ベクトル（水色チョーク #4CC9F0）＆ 重心軌跡 (P1..P4)
     if (res.showTrajectoryVectors && frames.length > 1) {
       const ownerColors: Record<string, string> = {
-        P1: 'rgba(92, 208, 255, 0.85)',
-        P2: 'rgba(255, 148, 76, 0.85)',
-        P3: 'rgba(168, 255, 120, 0.85)',
-        P4: 'rgba(236, 130, 255, 0.85)'
+        P1: SERIES_COLORS.accentPhysics,
+        P2: SERIES_COLORS.accentDanger,
+        P3: SERIES_COLORS.accentSuccess,
+        P4: SERIES_COLORS.accentPrimary
       };
       for (const owner of ['P1', 'P2', 'P3', 'P4'] as const) {
         ctx.strokeStyle = ownerColors[owner];
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([4, 3]);
         ctx.beginPath();
         let started = false;
         for (let i = 0; i <= curIdx; i++) {
@@ -146,16 +137,23 @@ export class ResearchOverlay {
         }
         ctx.stroke();
       }
+      ctx.setLineDash([]);
 
       if (curFrame) {
         for (const rl of curFrame.rulers) {
           const start = worldToScreen(rl.pos.x, rl.pos.y);
-          const end = worldToScreen(rl.pos.x + rl.vel.x * 0.14, rl.pos.y + rl.vel.y * 0.14);
-          ctx.strokeStyle = '#62f5b8';
-          ctx.lineWidth = 2.6;
+          const end = worldToScreen(rl.pos.x + rl.vel.x * 0.15, rl.pos.y + rl.vel.y * 0.15);
+          const ang = Math.atan2(end.y - start.y, end.x - start.x);
+          ctx.strokeStyle = SERIES_COLORS.accentPhysics;
+          ctx.lineWidth = 2.8;
           ctx.beginPath();
           ctx.moveTo(start.x, start.y);
           ctx.lineTo(end.x, end.y);
+          if (Math.hypot(end.x - start.x, end.y - start.y) > 6) {
+            ctx.lineTo(end.x - Math.cos(ang - 0.45) * 7, end.y - Math.sin(ang - 0.45) * 7);
+            ctx.moveTo(end.x, end.y);
+            ctx.lineTo(end.x - Math.cos(ang + 0.45) * 7, end.y - Math.sin(ang + 0.45) * 7);
+          }
           ctx.stroke();
         }
       }
@@ -165,7 +163,7 @@ export class ResearchOverlay {
   }
 
   /**
-   * 研究モード操作パネル（シークバー・0.25xスロー・コマ送り・可視化レイヤートグル・URL/GIF出力）
+   * 物理観測計器モード操作パネル（黒板スレート統一 ＋ 全作共通 URL/GIF/X ドック搭載）
    */
   public drawControlsHud(
     ctx: CanvasRenderingContext2D,
@@ -175,36 +173,42 @@ export class ResearchOverlay {
     registerHit: RegisterHitFn
   ): void {
     const res = state.research;
-    const panelW = Math.min(880, vw - 28);
-    const panelH = 106;
+    const panelW = Math.min(910, vw - 24);
+    const panelH = 104;
     const px = (vw - panelW) * 0.5;
-    const py = vh - panelH - 12;
+    const py = vh - panelH - 10;
 
     ctx.save();
     registerHit(px, py, panelW, panelH, 'BLOCKED');
 
-    ctx.fillStyle = 'rgba(11, 17, 26, 0.94)';
-    ctx.strokeStyle = 'rgba(92, 212, 255, 0.52)';
-    ctx.lineWidth = 1.8;
-    roundRect(ctx, px, py, panelW, panelH, 15);
+    SeriesShell.drawChalkPanel(ctx, px, py, panelW, panelH, 14, SERIES_COLORS.accentPhysics, SERIES_COLORS.bgSurfaceAlpha);
+
+    // 上段：シークバー ＋ 等幅フレームカウンタ
+    const barX = px + 18;
+    const barY = py + 15;
+    const barW = panelW - 148;
+    const barH = 13;
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
+    ctx.strokeStyle = SERIES_COLORS.borderChalk;
+    chalkRoundRect(ctx, barX, barY, barW, barH, 6);
     ctx.fill();
     ctx.stroke();
 
-    // シークバー
-    const barX = px + 20;
-    const barY = py + 16;
-    const barW = panelW - 40;
-    const barH = 14;
-    ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    roundRect(ctx, barX, barY, barW, barH, 7);
-    ctx.fill();
-
     const ratio = res.totalFrames > 1 ? res.frameCursor / (res.totalFrames - 1) : 0;
-    ctx.fillStyle = '#58c4ff';
-    roundRect(ctx, barX, barY, Math.max(10, barW * ratio), barH, 7);
+    ctx.fillStyle = SERIES_COLORS.accentPhysics;
+    chalkRoundRect(ctx, barX, barY, Math.max(10, barW * ratio), barH, 6);
     ctx.fill();
 
-    // シークバーを20分割クリック領域として登録し直感シークを可能にする
+    ctx.fillStyle = SERIES_COLORS.accentPrimary;
+    ctx.font = `700 10.5px ${SERIES_FONTS.mono}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `F:${String(Math.floor(res.frameCursor)).padStart(3, '0')}/${String(res.totalFrames).padStart(3, '0')}`,
+      px + panelW - 18,
+      barY + 6.5
+    );
+
     const segs = 24;
     for (let s = 0; s < segs; s++) {
       const sx = barX + (barW * s) / segs;
@@ -214,58 +218,53 @@ export class ResearchOverlay {
       });
     }
 
-    // 下段ボタン列
-    const by = py + 44;
+    // 下段：計器ボタン列
+    const by = py + 42;
     const bh = 44;
-    let cursorX = px + 18;
+    let cursorX = px + 14;
 
-    const addBtn = (w: number, label: string, active: boolean, accent: string, action: Parameters<RegisterHitFn>[4]): void => {
-      ctx.fillStyle = active ? 'rgba(36, 78, 116, 0.94)' : 'rgba(22, 30, 44, 0.88)';
-      ctx.strokeStyle = active ? accent : 'rgba(255,255,255,0.18)';
-      ctx.lineWidth = 1.4;
-      roundRect(ctx, cursorX, by, w, bh, 10);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#f0f7ff';
-      ctx.font = '700 12px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, cursorX + w * 0.5, by + bh * 0.5 + 0.5);
-      registerHit(cursorX, by, w, bh, action);
-      cursorX += w + 8;
+    const addBtn = (
+      w: number,
+      label: string,
+      active: boolean,
+      accent: string,
+      action: Parameters<RegisterHitFn>[4],
+      mono = false
+    ): void => {
+      if (action !== 'BLOCKED') {
+        SeriesShell.drawChalkButton(ctx, cursorX, by, w, bh, label, { active, accent, fontSize: 11.5, mono }, action, registerHit);
+      }
+      cursorX += w + 6;
     };
 
-    addBtn(46, '◀|', false, '#58c4ff', { type: 'RESEARCH_STEP_FRAME', delta: -1 });
-    addBtn(62, res.isPlaying ? '❚❚' : '▶', res.isPlaying, '#62f0b5', { type: 'RESEARCH_TOGGLE_PLAY' });
-    addBtn(46, '|▶', false, '#58c4ff', { type: 'RESEARCH_STEP_FRAME', delta: 1 });
-    addBtn(68, `${res.speedRate}x`, res.speedRate < 1, '#ffd166', { type: 'RESEARCH_CYCLE_SPEED' });
+    addBtn(42, '◀|', false, SERIES_COLORS.accentPhysics, { type: 'RESEARCH_STEP_FRAME', delta: -1 }, true);
+    addBtn(54, res.isPlaying ? '❚❚' : '▶', res.isPlaying, SERIES_COLORS.accentSuccess, { type: 'RESEARCH_TOGGLE_PLAY' }, true);
+    addBtn(42, '|▶', false, SERIES_COLORS.accentPhysics, { type: 'RESEARCH_STEP_FRAME', delta: 1 }, true);
+    addBtn(58, `${res.speedRate}x`, res.speedRate < 1, SERIES_COLORS.accentPrimary, { type: 'RESEARCH_CYCLE_SPEED' }, true);
 
-    addBtn(98, '気圧マップ', res.showPressureHeatmap, '#38e8ff', {
+    addBtn(88, '気圧偏差', res.showPressureHeatmap, SERIES_COLORS.accentDanger, {
       type: 'RESEARCH_TOGGLE_LAYER',
       layer: 'PRESSURE'
     });
-    addBtn(98, '風・結露', res.showWindCondensationMap, '#7bf0ff', {
+    addBtn(88, '気流・熱', res.showWindCondensationMap, SERIES_COLORS.accentPhysics, {
       type: 'RESEARCH_TOGGLE_LAYER',
       layer: 'WIND_WET'
     });
-    addBtn(92, '運動軌跡', res.showTrajectoryVectors, '#62f0b5', {
+    addBtn(84, '運動流線', res.showTrajectoryVectors, SERIES_COLORS.accentSuccess, {
       type: 'RESEARCH_TOGGLE_LAYER',
       layer: 'TRAJECTORY'
     });
 
-    addBtn(104, res.shareUrlCopiedFlashSec > 0 ? '✓ URLコピー済' : '🔗 URL共有', true, '#ffd166', {
+    addBtn(94, res.shareUrlCopiedFlashSec > 0 ? '✓ COPIED' : '🔗 URL共有', res.shareUrlCopiedFlashSec > 0, SERIES_COLORS.accentPrimary, {
       type: 'SHARE_REPLAY_URL'
     });
-    addBtn(
-      98,
-      res.gifExporting ? '生成中...' : state.isWebTrial ? '🔒 GIF保存' : '🎬 GIF保存',
-      true,
-      '#ff9248',
-      {
-        type: 'EXPORT_BEST_GIF'
-      }
-    );
-    addBtn(68, '✕ 戻る', false, '#ff7575', { type: 'CLOSE_MODAL' });
+    addBtn(90, res.gifExporting ? '生成中...' : '🎬 GIF保存', true, SERIES_COLORS.accentSuccess, {
+      type: 'EXPORT_BEST_GIF'
+    });
+    addBtn(72, '𝕏 ポスト', false, SERIES_COLORS.textPrimary, {
+      type: 'SHARE_TO_X'
+    });
+    addBtn(64, '✕ 戻る', false, SERIES_COLORS.accentDanger, { type: 'CLOSE_MODAL' });
 
     ctx.restore();
   }

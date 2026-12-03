@@ -1,20 +1,10 @@
 import { buildVisualQrMatrix } from '../core/PRNG';
+import { chalkRoundRect, SERIES_COLORS, SERIES_FONTS, SeriesShell } from '../ui/SeriesShell';
 import type { GameBattleUiState } from '../viewmodel/GameBattleUiState';
 import type { RegisterHitFn } from './TutorialOverlay';
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 /**
- * ソロ用 / 対戦用 分離カスタムルール設定 ＆ 「いつものルール」プリセット保存・QR/コード共有モーダル
+ * ソロ用 / 対戦用 分離カスタムルール設定 ＆ QR/コード共有モーダル（黒板スレート統一）
  */
 export class RuleEditorModal {
   public drawModal(
@@ -30,69 +20,60 @@ export class RuleEditorModal {
     const my = (vh - mh) * 0.5 + 8;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 16, 0.78)';
+    ctx.fillStyle = SERIES_COLORS.bgBackdrop;
     ctx.fillRect(0, 0, vw, vh);
     registerHit(mx, my, mw, mh, 'BLOCKED');
 
-    ctx.fillStyle = 'rgba(14, 20, 30, 0.98)';
-    ctx.strokeStyle = 'rgba(255, 209, 102, 0.48)';
-    ctx.lineWidth = 1.8;
-    roundRect(ctx, mx, my, mw, mh, 16);
-    ctx.fill();
-    ctx.stroke();
+    SeriesShell.drawChalkPanel(ctx, mx, my, mw, mh, 16, SERIES_COLORS.accentPrimary, SERIES_COLORS.bgSurfaceAlpha);
 
-    // タイトル ＆ 閉じる
-    ctx.fillStyle = '#eef6ff';
-    ctx.font = '800 17px system-ui, sans-serif';
+    ctx.fillStyle = SERIES_COLORS.textPrimary;
+    ctx.font = `800 16.5px ${SERIES_FONTS.sans}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(
-      state.isWebTrial ? 'CUSTOM RULES & QR SHARE  (🔒 編集はDL完全版限定)' : 'CUSTOM RULES & QR SHARE',
+      state.isWebTrial ? 'CUSTOM RULES & QR SHARE  [🔒 編集は無料DL本編で解放]' : 'CUSTOM RULES & QR SHARE',
       mx + 22,
       my + 26
     );
 
-    const cx = mx + mw - 46;
-    const cy = my + 10;
-    ctx.fillStyle = 'rgba(255,255,255,0.1)';
-    roundRect(ctx, cx, cy, 32, 32, 8);
-    ctx.fill();
-    ctx.fillStyle = '#e5eefc';
-    ctx.font = '700 15px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('✕', cx + 16, cy + 16.5);
-    registerHit(cx, cy, 32, 32, { type: 'CLOSE_MODAL' });
+    SeriesShell.drawChalkButton(
+      ctx,
+      mx + mw - 46,
+      my + 10,
+      32,
+      32,
+      '✕',
+      { active: false, accent: SERIES_COLORS.accentDanger, fontSize: 14 },
+      { type: 'CLOSE_MODAL' },
+      registerHit
+    );
 
-    // ソロ用 / 対戦用 分離切替タブ
     const tabY = my + 48;
-    this.drawPillBtn(
+    SeriesShell.drawChalkButton(
       ctx,
       mx + 24,
       tabY,
       190,
       34,
       '⚔ ソロ用ルール編集',
-      state.ruleEditTarget === 'SOLO',
-      '#58c4ff',
-      registerHit,
-      { type: 'SET_RULE_TARGET', target: 'SOLO' }
+      { active: state.ruleEditTarget === 'SOLO', accent: SERIES_COLORS.accentPrimary, fontSize: 12 },
+      { type: 'SET_RULE_TARGET', target: 'SOLO' },
+      registerHit
     );
-    this.drawPillBtn(
+    SeriesShell.drawChalkButton(
       ctx,
       mx + 224,
       tabY,
       190,
       34,
       '⚡ 2P対戦用ルール編集',
-      state.ruleEditTarget === 'VERSUS',
-      '#ff9248',
-      registerHit,
-      { type: 'SET_RULE_TARGET', target: 'VERSUS' }
+      { active: state.ruleEditTarget === 'VERSUS', accent: SERIES_COLORS.accentPhysics, fontSize: 12 },
+      { type: 'SET_RULE_TARGET', target: 'VERSUS' },
+      registerHit
     );
 
     const cfg = state.ruleEditTarget === 'SOLO' ? state.soloRules : state.versusRules;
 
-    // 左ペイン：9つの詳細設定トグル群 (2列)
     const leftX = mx + 24;
     const leftY = tabY + 46;
     const leftW = mw - 270;
@@ -116,53 +97,60 @@ export class RuleEditorModal {
       const row = Math.floor(i / 2);
       const bx = leftX + col * (btnW + 12);
       const by = leftY + row * (btnH + 9);
-      this.drawPillBtn(ctx, bx, by, btnW, btnH, tg.label, tg.on, tg.on ? '#62f0b5' : '#94a3b8', registerHit, tg.action);
+      SeriesShell.drawChalkButton(
+        ctx,
+        bx,
+        by,
+        btnW,
+        btnH,
+        tg.label,
+        { active: tg.on, accent: tg.on ? SERIES_COLORS.accentSuccess : SERIES_COLORS.textSecondary, fontSize: 11.5 },
+        tg.action === 'BLOCKED' ? undefined : tg.action,
+        registerHit
+      );
     });
 
-    // 下部プリセット一覧（「いつものルール」「ガチ競技」「ハチャメチャ環境」＋保存）
     const preY = my + mh - 66;
-    ctx.fillStyle = '#9db8d8';
-    ctx.font = '700 12px system-ui, sans-serif';
+    ctx.fillStyle = SERIES_COLORS.textSecondary;
+    ctx.font = `700 12px ${SERIES_FONTS.sans}`;
     ctx.textAlign = 'left';
     ctx.fillText('プリセット:', leftX, preY - 12);
 
     const presets = state.rulePresets.slice(0, 4);
     const pw = (leftW - 10 * presets.length) / (presets.length + 1);
     presets.forEach((p, idx) => {
-      this.drawPillBtn(
+      SeriesShell.drawChalkButton(
         ctx,
         leftX + idx * (pw + 8),
         preY,
         pw,
         36,
         p.name,
-        false,
-        '#ffd166',
-        registerHit,
-        { type: 'APPLY_RULE_PRESET', presetId: p.id }
+        { active: false, accent: SERIES_COLORS.accentPrimary, fontSize: 11 },
+        { type: 'APPLY_RULE_PRESET', presetId: p.id },
+        registerHit
       );
     });
-    this.drawPillBtn(
+    SeriesShell.drawChalkButton(
       ctx,
       leftX + presets.length * (pw + 8),
       preY,
       pw,
       36,
       '＋ 現在値を保存',
-      true,
-      '#58c4ff',
-      registerHit,
-      { type: 'SAVE_RULE_PRESET' }
+      { active: true, accent: SERIES_COLORS.accentPhysics, fontSize: 11 },
+      { type: 'SAVE_RULE_PRESET' },
+      registerHit
     );
 
-    // 右ペイン：ルールコード ＆ QRコード共有ボックス
+    // 右ペイン：ルールコード ＆ QR
     const rx = mx + mw - 230;
     const ry = tabY + 10;
     const rw = 206;
     const rh = mh - 84;
-    ctx.fillStyle = 'rgba(20, 28, 42, 0.94)';
-    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-    roundRect(ctx, rx, ry, rw, rh, 13);
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
+    ctx.strokeStyle = SERIES_COLORS.borderChalk;
+    chalkRoundRect(ctx, rx, ry, rw, rh, 13);
     ctx.fill();
     ctx.stroke();
 
@@ -170,56 +158,45 @@ export class RuleEditorModal {
     const qrPx = 136;
     const qx = rx + (rw - qrPx) * 0.5;
     const qy = ry + 20;
-    ctx.fillStyle = '#ffffff';
-    roundRect(ctx, qx - 6, qy - 6, qrPx + 12, qrPx + 12, 6);
+    ctx.fillStyle = SERIES_COLORS.textPrimary;
+    chalkRoundRect(ctx, qx - 6, qy - 6, qrPx + 12, qrPx + 12, 6);
     ctx.fill();
     const cell = qrPx / qrMatrix.length;
-    ctx.fillStyle = '#111622';
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
     qrMatrix.forEach((row, rIdx) => {
       row.forEach((bit, cIdx) => {
         if (bit) ctx.fillRect(qx + cIdx * cell, qy + rIdx * cell, cell + 0.4, cell + 0.4);
       });
     });
 
-    ctx.fillStyle = '#ffe074';
-    ctx.font = '700 12px monospace';
+    ctx.fillStyle = SERIES_COLORS.accentPrimary;
+    ctx.font = `700 12px ${SERIES_FONTS.mono}`;
     ctx.textAlign = 'center';
     ctx.fillText(state.currentRuleCode, rx + rw * 0.5, qy + qrPx + 24);
 
-    this.drawPillBtn(ctx, rx + 16, qy + qrPx + 44, rw - 32, 36, '📋 コードをコピー', true, '#ffd166', registerHit, {
-      type: 'COPY_RULE_CODE'
-    });
-    this.drawPillBtn(ctx, rx + 16, qy + qrPx + 88, rw - 32, 36, '📥 コード読込', false, '#58c4ff', registerHit, {
-      type: 'IMPORT_RULE_CODE_PROMPT'
-    });
+    SeriesShell.drawChalkButton(
+      ctx,
+      rx + 16,
+      qy + qrPx + 44,
+      rw - 32,
+      36,
+      '📋 コードをコピー',
+      { active: true, accent: SERIES_COLORS.accentPrimary, fontSize: 11.5 },
+      { type: 'COPY_RULE_CODE' },
+      registerHit
+    );
+    SeriesShell.drawChalkButton(
+      ctx,
+      rx + 16,
+      qy + qrPx + 88,
+      rw - 32,
+      36,
+      '📥 コード読込',
+      { active: false, accent: SERIES_COLORS.accentPhysics, fontSize: 11.5 },
+      { type: 'IMPORT_RULE_CODE_PROMPT' },
+      registerHit
+    );
 
     ctx.restore();
-  }
-
-  private drawPillBtn(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    label: string,
-    active: boolean,
-    accent: string,
-    registerHit: RegisterHitFn,
-    action: Parameters<RegisterHitFn>[4]
-  ): void {
-    ctx.fillStyle = active ? 'rgba(34, 68, 102, 0.92)' : 'rgba(20, 27, 38, 0.86)';
-    ctx.strokeStyle = active ? accent : 'rgba(255,255,255,0.18)';
-    ctx.lineWidth = active ? 1.7 : 1.1;
-    roundRect(ctx, x, y, w, h, 9);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = active ? '#ffffff' : '#cbdcf2';
-    ctx.font = '700 11.5px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
-    registerHit(x, y, w, h, action);
   }
 }

@@ -7,6 +7,7 @@ import { LibraryShopScreen } from '../screens/LibraryShopScreen';
 import { RuleEditorModal } from '../screens/RuleEditorModal';
 import { TutorialOverlay } from '../screens/TutorialOverlay';
 import { UpgradeModal } from '../screens/UpgradeModal';
+import { SERIES_COLORS, SeriesShell } from '../ui/SeriesShell';
 import type {
   GameBattleUiState,
   ObstacleRenderState,
@@ -287,9 +288,9 @@ export class Renderer implements ViewportCoordinateMapper {
       this.researchOverlay.drawControlsHud(ctx, state, this.viewportW, this.viewportH, this.registerUiRegion);
     }
 
-    // 12. トースト通知
+    // 12. シリーズ共通 黒板チョーク風トースト通知
     if (state.statusToast && state.statusToast.ageSec < 2.4) {
-      this.drawStatusToast(ctx, state.statusToast.text, state.statusToast.ageSec);
+      SeriesShell.drawChalkToast(ctx, this.viewportW, state.statusToast.text, state.statusToast.ageSec);
     }
 
     // 13. 最前面：立体シェーディング六角鉛筆 / カオス弾き棒 ＋ キャップカーソル
@@ -506,27 +507,42 @@ export class Renderer implements ViewportCoordinateMapper {
     this.deskSurfaceCanvas = off;
   }
 
-  private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, stage: StageConfig): void {
+  /**
+   * シリーズ統一「深緑の黒板スレート (#1B2A24)」バックドロップ（黒板消し跡＆微細方眼チョークライン）
+   */
+  private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, _stage: StageConfig): void {
     const bgGrad = ctx.createRadialGradient(
       this.viewportW * 0.5,
       this.viewportH * 0.5,
       60,
       this.viewportW * 0.5,
       this.viewportH * 0.5,
-      Math.max(this.viewportW, this.viewportH) * 0.75
+      Math.max(this.viewportW, this.viewportH) * 0.78
     );
-    if (stage.theme === 'sunbeam') {
-      bgGrad.addColorStop(0, '#2d211d');
-      bgGrad.addColorStop(1, '#140f10');
-    } else if (stage.theme === 'steel' || stage.theme === 'lab') {
-      bgGrad.addColorStop(0, '#1e2630');
-      bgGrad.addColorStop(1, '#0e1318');
-    } else {
-      bgGrad.addColorStop(0, '#252932');
-      bgGrad.addColorStop(1, '#12151b');
-    }
+    bgGrad.addColorStop(0, '#21332C');
+    bgGrad.addColorStop(0.55, SERIES_COLORS.bgPrimary);
+    bgGrad.addColorStop(1, '#121D19');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, this.viewportW, this.viewportH);
+
+    // うっすらとした物理観測計器チョーク目盛りグリッド
+    ctx.save();
+    ctx.strokeStyle = 'rgba(244, 241, 234, 0.035)';
+    ctx.lineWidth = 1;
+    const step = 48;
+    for (let x = 0; x < this.viewportW; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, this.viewportH);
+      ctx.stroke();
+    }
+    for (let y = 0; y < this.viewportH; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(this.viewportW, y);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawDeskBody(ctx: CanvasRenderingContext2D, stage: StageConfig): void {
@@ -1562,90 +1578,63 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   // =========================================================================
-  // バトル画面 HUD・ドラフトトレイ・シュール学園ブラックジョーク決着リザルト
+  // バトル画面 共通48px計器HUD・黒板ドラフトトレイ・赤ペン花丸採点リザルト
   // =========================================================================
 
   private drawBattleHudAndOverlays(ctx: CanvasRenderingContext2D, state: GameBattleUiState): void {
-    const topY = 12;
-    const h = 42;
-
-    this.drawActionBtn(ctx, 14, topY, 92, h, '← HOME', false, '#58c4ff', {
-      type: 'NAVIGATE',
-      route: 'HOME'
-    });
-
-    // 中央ステータスバー（ステージ哀愁タイトル・4体乱戦生存状況・手番即時表示）
-    const cw = Math.min(410, this.viewportW - 360);
-    const cx = this.viewportW * 0.5 - cw * 0.5 - 24;
-    const actorAccent = OWNER_ACCENT[state.activeActor] ?? '#58c4ff';
-    ctx.fillStyle = 'rgba(14, 20, 30, 0.90)';
-    ctx.strokeStyle = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? '#58c4ff' : 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? 2.0 : 1.3;
-    this.roundRectPath(ctx, cx, topY, cw, h, 12);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#eef6ff';
-    ctx.font = '800 12.5px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    const actorAccent = OWNER_ACCENT[state.activeActor] ?? SERIES_COLORS.accentPhysics;
 
     const titleStr = state.isReplayPlayback
       ? '🎬 REPLAY PLAYBACK'
       : state.isBattleRoyale
-        ? `👑 4体乱戦 [生存 ${state.aliveOwners.length}/4] — ${state.stageConfig.title}`
+        ? `👑 4体乱戦 [残 ${state.aliveOwners.length}/4] — ${state.stageConfig.title}`
         : state.isVersusMode
           ? `P1 [${state.p1RoundWins}] vs [${state.p2RoundWins}] P2  (${state.activeActor})`
           : `第${state.stageIndex}話「${state.stageConfig.title}」`;
-    ctx.fillText(titleStr, cx + cw * 0.5, topY + 14);
 
-    // 2行目：サブタイトル / 即応ターンインジケータ
     const subTurnStr =
       state.remainingTurnSec > 0 && state.turnPhase === 'AIM'
-        ? `⏱ ${Math.ceil(state.remainingTurnSec)}s  |  ▶ ${state.activeActor} の番`
+        ? `⏱ ${Math.ceil(state.remainingTurnSec)}s  |  ▶ ${state.activeActor} READY`
         : state.turnPhase === 'AIM' && state.activeActor === 'P1'
-          ? '▶ あなたの番（即フリック可能）'
+          ? '▶ YOUR TURN [EDGE-SNAP READY]'
           : state.turnPhase === 'SIMULATING'
-            ? '・・・滑走・衝突中・・・'
-            : `${state.opponentNpc?.name ?? state.activeActor} 思考中...`;
+            ? '・・・GLIDING & COLLIDING・・・'
+            : `${state.opponentNpc?.name ?? state.activeActor} THINKING...`;
 
-    ctx.fillStyle = state.turnPhase === 'AIM' && state.activeActor === 'P1' ? '#62f5b8' : actorAccent;
-    ctx.font = '700 10.5px system-ui, sans-serif';
-    ctx.fillText(subTurnStr, cx + cw * 0.5, topY + 31);
-
-    // 右上ボタン群: [🔬 研究] [ℹ] [⛶] [?] [♪]
-    const mx = this.viewportW - 50;
-    this.drawActionBtn(ctx, mx, topY, 38, h, state.isMuted ? '✕' : '♪', false, '#9ee0ff', {
-      type: 'TOGGLE_MUTE'
-    });
-    this.drawActionBtn(ctx, mx - 44, topY, 38, h, '?', false, '#ffd166', {
-      type: 'OPEN_MODAL',
-      modal: 'TUTORIAL'
-    });
-    this.drawActionBtn(ctx, mx - 88, topY, 38, h, '⛶', false, '#62f0b5', {
-      type: 'TOGGLE_FULLSCREEN'
-    });
-    this.drawActionBtn(ctx, mx - 132, topY, 38, h, 'ℹ', state.showAllCallouts, '#7bf0ff', {
-      type: 'TOGGLE_CALLOUTS'
-    });
-    this.drawActionBtn(ctx, mx - 220, topY, 82, h, '🔬 研究', state.activeModal === 'RESEARCH', '#62f0b5', {
-      type: 'OPEN_MODAL',
-      modal: 'RESEARCH'
+    SeriesShell.drawTopHud(ctx, {
+      vw: this.viewportW,
+      gameTitle: 'RULER FLICK',
+      seriesIndexLabel: '01/06',
+      centerPrimaryMetric: titleStr,
+      centerSubMetric: subTurnStr,
+      centerAccent: state.turnPhase === 'AIM' && state.activeActor === 'P1' ? SERIES_COLORS.accentSuccess : actorAccent,
+      isMuted: state.isMuted,
+      isResearchActive: state.activeModal === 'RESEARCH',
+      showResearchToggle: true,
+      showBackHomeButton: true,
+      showInfoToggle: true,
+      isInfoActive: state.showAllCallouts,
+      isWebDemo: state.isWebTrial,
+      registerHit: this.registerUiRegion
     });
 
-    // ドラフト1個配置フェーズトレイ
+    // ドラフト1個配置フェーズトレイ（黒板チョーク仕様）
     if (state.turnPhase === 'SETUP_DRAFT' && state.draftState.active && state.activeModal === 'NONE') {
       const trayW = Math.min(760, this.viewportW - 28);
       const trayH = 74;
       const tx = (this.viewportW - trayW) * 0.5;
       const ty = this.viewportH - trayH - 12;
 
-      ctx.fillStyle = 'rgba(13, 19, 29, 0.94)';
-      ctx.strokeStyle = '#58c4ff';
-      ctx.lineWidth = 1.8;
-      this.roundRectPath(ctx, tx, ty, trayW, trayH, 15);
-      ctx.fill();
-      ctx.stroke();
+      SeriesShell.drawChalkPanel(
+        ctx,
+        tx,
+        ty,
+        trayW,
+        trayH,
+        15,
+        SERIES_COLORS.accentPrimary,
+        SERIES_COLORS.bgSurfaceAlpha
+      );
       this.registerUiRegion(tx, ty, trayW, trayH, 'BLOCKED');
 
       const cands = state.draftState.candidates;
@@ -1653,46 +1642,58 @@ export class Renderer implements ViewportCoordinateMapper {
       cands.forEach((kind) => {
         const spec = state.draftCatalog.find((d) => d.kind === kind);
         const sel = state.draftState.selectedKind === kind;
-        this.drawActionBtn(ctx, bx, ty + 15, 112, 44, spec?.name ?? kind, sel, '#58c4ff', {
-          type: 'DRAFT_SELECT_KIND',
-          kind
-        });
+        SeriesShell.drawChalkButton(
+          ctx,
+          bx,
+          ty + 15,
+          112,
+          44,
+          spec?.name ?? kind,
+          { active: sel, accent: SERIES_COLORS.accentPhysics, fontSize: 11.5 },
+          { type: 'DRAFT_SELECT_KIND', kind },
+          this.registerUiRegion
+        );
         bx += 118;
       });
 
-      this.drawActionBtn(ctx, bx + 4, ty + 15, 44, 44, '↺', false, '#ffd166', {
-        type: 'DRAFT_ROTATE',
-        deltaRad: 0.35
-      });
-      this.drawActionBtn(ctx, bx + 54, ty + 15, 44, 44, '↻', false, '#ffd166', {
-        type: 'DRAFT_ROTATE',
-        deltaRad: -0.35
-      });
-      this.drawActionBtn(ctx, tx + trayW - 124, ty + 15, 110, 44, '✓ READY', true, '#62f0b5', {
-        type: 'DRAFT_READY'
-      });
+      SeriesShell.drawChalkButton(
+        ctx,
+        bx + 4,
+        ty + 15,
+        44,
+        44,
+        '↺',
+        { active: false, accent: SERIES_COLORS.accentPrimary, fontSize: 15 },
+        { type: 'DRAFT_ROTATE', deltaRad: 0.35 },
+        this.registerUiRegion
+      );
+      SeriesShell.drawChalkButton(
+        ctx,
+        bx + 54,
+        ty + 15,
+        44,
+        44,
+        '↻',
+        { active: false, accent: SERIES_COLORS.accentPrimary, fontSize: 15 },
+        { type: 'DRAFT_ROTATE', deltaRad: -0.35 },
+        this.registerUiRegion
+      );
+      SeriesShell.drawChalkButton(
+        ctx,
+        tx + trayW - 124,
+        ty + 15,
+        110,
+        44,
+        '✓ READY',
+        { active: true, accent: SERIES_COLORS.accentSuccess, fontSize: 12.5, mono: true },
+        { type: 'DRAFT_READY' },
+        this.registerUiRegion
+      );
     }
 
-    // 決着リザルトパネル（ブラックジョーク講評 ＋ 偏差ポイント ＋ 研究/共有/GIF）
+    // 決着リザルトモーダル（赤ペン花丸スタンプ ＋ [SERIES: 01/06] ＋ 共通 URL/GIF/X シェアドック）
     if (state.turnPhase === 'MATCH_RESULT' && state.activeModal === 'NONE') {
-      const rw = 468;
-      const rh = 232;
-      const rx = (this.viewportW - rw) * 0.5;
-      const ry = (this.viewportH - rh) * 0.5;
-
       const isWin = state.isBattleRoyale ? state.royalPlacement === 1 : state.matchWinner === 'P1';
-
-      ctx.fillStyle = 'rgba(12, 18, 28, 0.96)';
-      ctx.strokeStyle = isWin ? '#62f0b5' : '#ff7575';
-      ctx.lineWidth = 2.6;
-      this.roundRectPath(ctx, rx, ry, rw, rh, 18);
-      ctx.fill();
-      ctx.stroke();
-      this.registerUiRegion(rx, ry, rw, rh, 'BLOCKED');
-
-      ctx.textAlign = 'center';
-      ctx.fillStyle = isWin ? '#62f0b5' : '#ff8585';
-      ctx.font = '900 23px system-ui, sans-serif';
       const head = state.isBattleRoyale
         ? state.royalPlacement === 1
           ? '👑 乱戦覇者 (1位 / 4体)!'
@@ -1700,140 +1701,66 @@ export class Renderer implements ViewportCoordinateMapper {
         : state.isVersusMode
           ? `${state.matchWinner ?? 'P1'} WINS!`
           : isWin
-            ? '✓ 放課後の完全勝利!'
-            : '↺ 床のホコリへ転落...';
-      ctx.fillText(head, rx + rw * 0.5, ry + 34);
+            ? '大変よくできました！'
+            : '再提出（床へ転落）...';
 
-      if (!state.isReplayPlayback) {
-        const d = state.lastPointDelta.delta;
-        const sign = d >= 0 ? '+' : '';
-        ctx.fillStyle = '#ffe074';
-        ctx.font = '700 14px system-ui, sans-serif';
-        ctx.fillText(`購買PT変動: ${sign}${d} PT   (現在 ${state.playerProfile.points} PT)`, rx + rw * 0.5, ry + 64);
-      }
-
-      // シュールな学園ブラックジョーク講評
-      if (state.resultQuip) {
-        ctx.fillStyle = '#bfd6ef';
-        ctx.font = '11.5px system-ui, sans-serif';
-        const q = state.resultQuip;
-        if (q.length <= 28) {
-          ctx.fillText(q, rx + rw * 0.5, ry + 94);
-        } else {
-          ctx.fillText(q.slice(0, 28), rx + rw * 0.5, ry + 88);
-          ctx.fillText(q.slice(28, 56), rx + rw * 0.5, ry + 105);
-        }
-      }
-
-      const row1Y = ry + 128;
-      this.drawActionBtn(ctx, rx + 24, row1Y, 132, 38, '🔬 研究モード', true, '#58c4ff', {
-        type: 'OPEN_MODAL',
-        modal: 'RESEARCH'
-      });
-      this.drawActionBtn(ctx, rx + 168, row1Y, 132, 38, '🔗 URL共有', false, '#ffd166', {
-        type: 'SHARE_REPLAY_URL'
-      });
-      this.drawActionBtn(
-        ctx,
-        rx + 312,
-        row1Y,
-        132,
-        38,
-        state.isWebTrial ? '🔒 GIF保存' : '🎬 GIF保存',
-        false,
-        '#ff9248',
-        {
-          type: 'EXPORT_BEST_GIF'
-        }
-      );
+      const d = state.lastPointDelta.delta;
+      const sign = d >= 0 ? '+' : '';
+      const scoreLine = state.isReplayPlayback
+        ? 'REPLAY FINISHED'
+        : `SCORE DELTA: ${sign}${d} PT   |   TOTAL: ${state.playerProfile.points} PT`;
 
       const isTrialFinalClear =
-        state.isWebTrial && !state.isVersusMode && !state.isBattleRoyale && isWin && state.stageIndex >= state.trialMaxStage;
+        state.isWebTrial &&
+        !state.isVersusMode &&
+        !state.isBattleRoyale &&
+        isWin &&
+        state.stageIndex >= state.trialMaxStage;
 
       if (isTrialFinalClear) {
-        this.drawActionBtn(
-          ctx,
-          rx + 24,
-          ry + 178,
-          292,
-          40,
-          '📥 体験版制覇！完全版(全25話)を入手',
-          true,
-          '#fbbf24',
-          {
+        SeriesShell.drawGradingResultModal(ctx, {
+          vw: this.viewportW,
+          vh: this.viewportH,
+          animProgress: state.bannerProgress,
+          isVictory: isWin,
+          seriesIndexLabel: '01/06',
+          headline: head,
+          scoreLine,
+          quipLine: state.resultQuip,
+          shareUrlCopied: state.research.shareUrlCopiedFlashSec > 0,
+          gifExporting: state.research.gifExporting,
+          primaryNextLabel: '📥 試遊クリア！無料本編(全25話)を入手',
+          primaryNextAction: {
             type: 'OPEN_UPGRADE_MODAL',
-            reason: '第6話以降の全25ステージ＆全32種カオス文具'
-          }
-        );
-        this.drawActionBtn(ctx, rx + 328, ry + 178, 116, 40, '↻ 再戦', false, '#62f0b5', {
-          type: 'REMATCH_OR_NEXT',
-          nextStage: false
+            reason: '第6話以降の全25ステージ＆全32種カオス文具（無料 $0）'
+          },
+          secondaryLabel: '↻ 再戦',
+          secondaryAction: { type: 'REMATCH_OR_NEXT', nextStage: false },
+          registerHit: this.registerUiRegion
         });
       } else {
         const canNext = !state.isVersusMode && !state.isBattleRoyale && isWin && state.stageIndex < 25;
-        this.drawActionBtn(
-          ctx,
-          rx + 114,
-          ry + 178,
-          240,
-          40,
-          canNext ? '▶ 次の休み時間へ' : state.isBattleRoyale ? '👑 もう一度乱戦' : '↻ 泣きのもう一回',
-          true,
-          '#62f0b5',
-          { type: 'REMATCH_OR_NEXT', nextStage: canNext }
-        );
+        SeriesShell.drawGradingResultModal(ctx, {
+          vw: this.viewportW,
+          vh: this.viewportH,
+          animProgress: state.bannerProgress,
+          isVictory: isWin,
+          seriesIndexLabel: '01/06',
+          headline: head,
+          scoreLine,
+          quipLine: state.resultQuip,
+          shareUrlCopied: state.research.shareUrlCopiedFlashSec > 0,
+          gifExporting: state.research.gifExporting,
+          primaryNextLabel: canNext
+            ? '▶ 次の休み時間へ'
+            : state.isBattleRoyale
+              ? '👑 もう一度乱戦'
+              : '↻ 泣きのもう一回',
+          primaryNextAction: { type: 'REMATCH_OR_NEXT', nextStage: canNext },
+          registerHit: this.registerUiRegion
+        });
       }
     }
-  }
-
-  private drawActionBtn(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    label: string,
-    active: boolean,
-    accent: string,
-    action: UiActionPayload
-  ): void {
-    ctx.save();
-    ctx.fillStyle = active ? 'rgba(36, 76, 114, 0.94)' : 'rgba(18, 25, 38, 0.88)';
-    ctx.strokeStyle = active ? accent : 'rgba(255,255,255,0.20)';
-    ctx.lineWidth = active ? 1.8 : 1.2;
-    this.roundRectPath(ctx, x, y, w, h, 10);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#f0f7ff';
-    ctx.font = '700 12px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
-    ctx.restore();
-
-    this.registerUiRegion(x, y, w, h, action);
-  }
-
-  private drawStatusToast(ctx: CanvasRenderingContext2D, text: string, ageSec: number): void {
-    const alpha = Math.min(1, (2.4 - ageSec) * 2);
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, alpha);
-    ctx.font = '700 13px system-ui, sans-serif';
-    const w = ctx.measureText(text).width + 36;
-    const x = (this.viewportW - w) * 0.5;
-    const y = 62;
-    ctx.fillStyle = 'rgba(14, 24, 36, 0.94)';
-    ctx.strokeStyle = '#62f0b5';
-    ctx.lineWidth = 1.5;
-    this.roundRectPath(ctx, x, y, w, 34, 17);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#eef8ff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, x + w * 0.5, y + 17.5);
-    ctx.restore();
   }
 
   private roundRectPath(

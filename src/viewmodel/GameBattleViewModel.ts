@@ -32,6 +32,7 @@ import type { RulerSpecRepository } from '../repository/RulerSpecRepository';
 import type { StageEnvironmentRepository } from '../repository/StageEnvironmentRepository';
 import { EconomyCalculator } from '../state/EconomyCalculator';
 import { RulePresetStore, type GameRuleConfig } from '../state/RulePresetStore';
+import { RULER_FLICK_SHARE_CONFIG, SeriesShareKit } from '../share/SeriesShareKit';
 import type {
   ActiveModal,
   FloatingCalloutItem,
@@ -85,6 +86,7 @@ export class GameBattleViewModel {
   private readonly versusManager = new VersusManager();
   private readonly p2pConnector = new P2PConnector();
   private readonly replayEngine = new ReplayEngine();
+  private readonly shareKit: SeriesShareKit;
 
   private isVersusMode = false;
   private isBattleRoyale = false;
@@ -149,6 +151,7 @@ export class GameBattleViewModel {
     private readonly soundEngine: SoundEngine,
     private readonly gifExporter?: GifExporter
   ) {
+    this.shareKit = new SeriesShareKit(RULER_FLICK_SHARE_CONFIG, this.replayEngine, this.gifExporter);
     this.p2pConnector.onMessage((msg) => this.handleP2PMessage(msg));
 
     const profile = this.progressRepo.getProfile();
@@ -840,29 +843,33 @@ export class GameBattleViewModel {
       }
 
       case 'SHARE_REPLAY_URL': {
-        const url = this.replayEngine.exportShareUrl();
-        this.copyToClipboard(url);
+        const res = this.shareKit.shareReplayUrl(this.isTouchInput);
         this.shareCopiedFlashSec = 2.0;
         this.soundEngine.playPurchase();
-        this.showToast('リプレイURLをクリップボードにコピーしました！');
+        this.showToast(res.toastMessage);
         break;
       }
 
       case 'EXPORT_BEST_GIF': {
-        if (isWebTrialEdition()) {
-          this.soundEngine.playUiClick();
-          this.openUpgradeModal('🎬 ベストショット GIF 保存');
-          break;
-        }
         this.gifExporting = true;
-        const ok = this.gifExporter?.exportBestShotGif() ?? false;
+        const res = this.shareKit.downloadBestGif();
         this.gifExporting = false;
-        if (ok) {
+        if (res.ok) {
           this.soundEngine.playPurchase();
-          this.showToast('ベストショット GIF を保存しました！');
         } else {
-          this.showToast('録画フレームがまだありません');
+          this.soundEngine.playUiDeny();
         }
+        this.showToast(res.toastMessage);
+        break;
+      }
+
+      case 'SHARE_TO_X': {
+        this.soundEngine.playUiClick();
+        const lead =
+          this.route === 'BATTLE' && this.turnPhase === 'MATCH_RESULT'
+            ? `『RULER FLICK』第${this.currentStageNumber}話「${this.stageConfig.title}」で定規バトル！`
+            : '放課後の机上物理バトル『RULER FLICK』[SERIES 01/06]';
+        this.shareKit.shareToX(lead);
         break;
       }
 

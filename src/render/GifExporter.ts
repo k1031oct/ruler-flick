@@ -13,8 +13,13 @@ export class GifExporter {
 
   /**
    * プレイ中のフレームを 0.1秒周期でリングバッファへ自動サンプリングする
+   * シリーズ共通の黒板スレート枠（#1B2A24）とタイトル透かしを焼き込む
    */
-  public captureFrameIfDue(sourceCanvas: HTMLCanvasElement, dtSec: number): void {
+  public captureFrameIfDue(
+    sourceCanvas: HTMLCanvasElement,
+    dtSec: number,
+    watermarkText = 'RULER FLICK [01/06]'
+  ): void {
     this.sampleAccumSec += dtSec;
     if (this.sampleAccumSec < 0.10) return;
     this.sampleAccumSec = 0;
@@ -30,8 +35,28 @@ export class GifExporter {
     if (!this.scratchCtx || typeof this.scratchCtx.getImageData !== 'function') return;
 
     try {
-      this.scratchCtx.drawImage(sourceCanvas, 0, 0, this.captureW, this.captureH);
-      const img = this.scratchCtx.getImageData(0, 0, this.captureW, this.captureH);
+      const sctx = this.scratchCtx;
+      sctx.drawImage(sourceCanvas, 0, 0, this.captureW, this.captureH);
+
+      // シリーズ統一 黒板スレート外枠 ＆ チョーク透かし刻印
+      sctx.strokeStyle = '#1B2A24';
+      sctx.lineWidth = 6;
+      sctx.strokeRect(0, 0, this.captureW, this.captureH);
+      sctx.strokeStyle = 'rgba(244, 241, 234, 0.45)';
+      sctx.lineWidth = 1;
+      sctx.strokeRect(3.5, 3.5, this.captureW - 7, this.captureH - 7);
+
+      if (watermarkText) {
+        sctx.fillStyle = 'rgba(27, 42, 36, 0.82)';
+        sctx.fillRect(this.captureW - 118, this.captureH - 18, 112, 13);
+        sctx.fillStyle = '#F2B705';
+        sctx.font = '700 8.5px monospace';
+        sctx.textAlign = 'right';
+        sctx.textBaseline = 'middle';
+        sctx.fillText(watermarkText, this.captureW - 9, this.captureH - 11);
+      }
+
+      const img = sctx.getImageData(0, 0, this.captureW, this.captureH);
       if (this.frameRing.length >= this.maxFrames) {
         this.frameRing.shift();
       }

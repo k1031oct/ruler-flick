@@ -1,19 +1,9 @@
+import { chalkRoundRect, SERIES_COLORS, SERIES_FONTS, SeriesShell } from '../ui/SeriesShell';
 import type { GameBattleUiState } from '../viewmodel/GameBattleUiState';
 import type { RegisterHitFn } from './TutorialOverlay';
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 /**
- * ブラウザ用テストプレイ版（WEB_TRIAL）から Windows ダウンロード完全版（FULL）へ誘導する専用モーダル
+ * WEB試遊版（IS_WEB_DEMO）から無料ダウンロード本編（Windows .exe / $0 or Donate）へ案内する黒板スタイルモーダル
  */
 export class UpgradeModal {
   public drawModal(
@@ -25,126 +15,113 @@ export class UpgradeModal {
     registerHit: RegisterHitFn
   ): void {
     const mw = Math.min(680, vw - 32);
-    const mh = Math.min(470, vh - 48);
+    const mh = Math.min(476, vh - 44);
     const mx = (vw - mw) * 0.5;
     const my = (vh - mh) * 0.5 + 4;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(5, 9, 15, 0.84)';
+    ctx.fillStyle = SERIES_COLORS.bgBackdrop;
     ctx.fillRect(0, 0, vw, vh);
     registerHit(mx, my, mw, mh, 'BLOCKED');
 
-    // モーダル外枠（ゴールド＆シアンのプレミアムグラデーション枠）
-    ctx.fillStyle = 'rgba(14, 21, 33, 0.98)';
-    ctx.strokeStyle = '#ffd166';
-    ctx.lineWidth = 2.4;
-    roundRect(ctx, mx, my, mw, mh, 18);
-    ctx.fill();
-    ctx.stroke();
+    SeriesShell.drawChalkPanel(ctx, mx, my, mw, mh, 18, SERIES_COLORS.accentPrimary, SERIES_COLORS.bgSurfaceAlpha);
 
     // 右上閉じる [✕]
-    const cx = mx + mw - 44;
-    const cy = my + 12;
-    ctx.fillStyle = 'rgba(255,255,255,0.1)';
-    roundRect(ctx, cx, cy, 32, 32, 8);
-    ctx.fill();
-    ctx.fillStyle = '#e5eefc';
-    ctx.font = '700 15px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('✕', cx + 16, cy + 16.5);
-    registerHit(cx, cy, 32, 32, { type: 'CLOSE_MODAL' });
+    SeriesShell.drawChalkButton(
+      ctx,
+      mx + mw - 44,
+      my + 12,
+      32,
+      32,
+      '✕',
+      { active: false, accent: SERIES_COLORS.accentDanger, fontSize: 14 },
+      { type: 'CLOSE_MODAL' },
+      registerHit
+    );
+
+    // 右上 赤ペン花丸スタンプ装飾
+    SeriesShell.drawHanamaruStamp(ctx, mx + mw - 88, my + 56, 26, 1);
 
     // 上部バッジ ＆ タイトル
-    ctx.fillStyle = 'rgba(255, 209, 102, 0.18)';
-    roundRect(ctx, mx + mw * 0.5 - 110, my + 18, 220, 26, 13);
-    ctx.fill();
-    ctx.fillStyle = '#ffd166';
-    ctx.font = '800 11.5px system-ui, sans-serif';
-    ctx.fillText('🏫 ブラウザ版はテストプレイ（体験版）です', mx + mw * 0.5, my + 31.5);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = SERIES_COLORS.accentPrimary;
+    ctx.font = `700 11.5px ${SERIES_FONTS.mono}`;
+    ctx.fillText('[SERIES: 01/06 — WEB TEST-PLAY EDITION]', mx + mw * 0.5, my + 28);
 
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 22px system-ui, sans-serif';
-    ctx.fillText('RULER FLICK 完全版（ダウンロード版）', mx + mw * 0.5, my + 68);
+    ctx.fillStyle = SERIES_COLORS.textPrimary;
+    ctx.font = `900 21px ${SERIES_FONTS.sans}`;
+    ctx.fillText('RULER FLICK ダウンロード本編（無料 $0）', mx + mw * 0.5, my + 62);
 
-    // 選択されたロック機能コンテキスト表示
     if (state.upgradePromptContext) {
-      ctx.fillStyle = '#7bf0ff';
-      ctx.font = '700 13px system-ui, sans-serif';
-      ctx.fillText(`🔒「${state.upgradePromptContext}」はダウンロード完全版で解放されます`, mx + mw * 0.5, my + 98);
+      ctx.fillStyle = SERIES_COLORS.accentPhysics;
+      ctx.font = `700 12.5px ${SERIES_FONTS.sans}`;
+      ctx.fillText(`🔒「${state.upgradePromptContext}」はダウンロード本編で遊べます`, mx + mw * 0.5, my + 92);
     }
 
-    // 完全版の5大収録コンテンツ一覧ボックス
+    // 本編の収録コンテンツ一覧黒板ボックス
     const boxX = mx + 34;
-    const boxY = my + 120;
+    const boxY = my + 114;
     const boxW = mw - 68;
     const boxH = 204;
-    ctx.fillStyle = 'rgba(22, 32, 48, 0.92)';
-    ctx.strokeStyle = 'rgba(92, 208, 255, 0.32)';
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
+    ctx.strokeStyle = SERIES_COLORS.borderChalk;
     ctx.lineWidth = 1.4;
-    roundRect(ctx, boxX, boxY, boxW, boxH, 12);
+    chalkRoundRect(ctx, boxX, boxY, boxW, boxH, 12);
     ctx.fill();
     ctx.stroke();
 
     const features = [
       '✓ 全25ステージ完全収録（39.8℃の鉄机・水筒結露・西日ゴボ・生徒会長戦）',
-      '✓ 👑 4体同時サバイバル乱戦「バトルロイヤル（ROYAL）」モード無制限プレイ',
+      '✓ 👑 4体同時サバイバル乱戦「バトルロイヤル（ROYAL）」モード無制限解放',
       '✓ 全32種の闇文具フル解放（プラコーム・バトルロッカーの足・コンパス針・両面アルミ等）',
       '✓ 📡 P2Pオンライン通信対戦 ＆ カスタムルール自由編集・QRコード共有',
-      '✓ Windows ネイティブ単一実行ファイル (.exe) によるオフライン快適動作＆GIF保存'
+      '✓ 基本無料（$0 / 任意の投げ銭応援のみ受付）・Windows 64bit 高速単一実行ファイル'
     ];
 
     ctx.textAlign = 'left';
-    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.font = `700 12.5px ${SERIES_FONTS.sans}`;
     features.forEach((ft, idx) => {
-      ctx.fillStyle = idx % 2 === 0 ? '#eef7ff' : '#d2e6fc';
+      ctx.fillStyle = idx === 4 ? SERIES_COLORS.accentPrimary : SERIES_COLORS.textPrimary;
       ctx.fillText(ft, boxX + 20, boxY + 28 + idx * 36);
     });
 
     // メインCTAボタン：itch.io ダウンロードセクションへ移動
-    const pulse = 1 + Math.sin(clock * 4.5) * 0.015;
-    const btnW = Math.min(420, mw - 80);
-    const btnH = 54;
+    const pulse = 1 + Math.sin(clock * 4.5) * 0.014;
+    const btnW = Math.min(436, mw - 72);
+    const btnH = 52;
     const btnX = mx + (mw - btnW) * 0.5;
-    const btnY = my + mh - 122;
+    const btnY = my + mh - 120;
 
     ctx.save();
     ctx.translate(btnX + btnW * 0.5, btnY + btnH * 0.5);
     ctx.scale(pulse, pulse);
-    const ctaGrad = ctx.createLinearGradient(-btnW * 0.5, 0, btnW * 0.5, 0);
-    ctaGrad.addColorStop(0, '#f59e0b');
-    ctaGrad.addColorStop(0.5, '#fbbf24');
-    ctaGrad.addColorStop(1, '#f59e0b');
-    ctx.fillStyle = ctaGrad;
-    ctx.strokeStyle = '#fef08a';
-    ctx.lineWidth = 2.2;
-    roundRect(ctx, -btnW * 0.5, -btnH * 0.5, btnW, btnH, 14);
+    ctx.fillStyle = SERIES_COLORS.accentPrimary;
+    ctx.strokeStyle = SERIES_COLORS.textPrimary;
+    ctx.lineWidth = 2.0;
+    chalkRoundRect(ctx, -btnW * 0.5, -btnH * 0.5, btnW, btnH, 13);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#111827';
-    ctx.font = '900 16px system-ui, sans-serif';
+    ctx.fillStyle = SERIES_COLORS.bgPrimary;
+    ctx.font = `900 15.5px ${SERIES_FONTS.sans}`;
     ctx.textAlign = 'center';
-    ctx.fillText('📥 完全版をダウンロード入手する (Windows .exe)', 0, 1);
+    ctx.fillText('📥 無料の本編（Windows .exe）をダウンロードする', 0, 1);
     ctx.restore();
     registerHit(btnX, btnY, btnW, btnH, { type: 'OPEN_DOWNLOAD_URL' });
 
-    // サブボタン：テストプレイを続ける
-    const subW = 200;
-    const subH = 36;
-    const subX = mx + (mw - subW) * 0.5;
-    const subY = my + mh - 52;
-    ctx.fillStyle = 'rgba(30, 42, 60, 0.9)';
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 1.2;
-    roundRect(ctx, subX, subY, subW, subH, 9);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#cfe2f8';
-    ctx.font = '700 12px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('テストプレイに戻る', subX + subW * 0.5, subY + subH * 0.5 + 0.5);
-    registerHit(subX, subY, subW, subH, { type: 'CLOSE_MODAL' });
+    // サブボタン：WEB試遊に戻る
+    SeriesShell.drawChalkButton(
+      ctx,
+      mx + (mw - 208) * 0.5,
+      my + mh - 52,
+      208,
+      36,
+      'WEBテストプレイに戻る',
+      { active: false, accent: SERIES_COLORS.textSecondary, fontSize: 12 },
+      { type: 'CLOSE_MODAL' },
+      registerHit
+    );
 
     ctx.restore();
   }

@@ -87,12 +87,12 @@
 | `└─ WebRTC P2P (4桁コード/QR)` | DataChannel でドラフト配置結果と発射ベクトル `{ anchorLocal, launchDirWorld, chargePower }` のみを同期 |
 | `└─ HTML5 ブラウザ & タッチ最適化` | `Renderer.uiScale` による小窓 iframe（`960×540` 等）・モバイル自動スケーリング、`[⛶]` Fullscreen API 切替、タッチヒット許容拡張（`0.95cm`）、`visibilitychange` バックグラウンド静音 |
 
-### 2.5 エディション分離（ブラウザ版テストプレイ `WEB_TRIAL` / ダウンロード完全版 `FULL`）フロー
+### 2.5 エディション分離（WEB試遊版 `IS_WEB_DEMO` / ダウンロード本編 `FULL`）＆ シリーズ共通基盤（V2.6）
 
-| エディション / アクション | データフロー | 挙動・制限仕様 |
+| エディション / 共通モジュール | データフロー | 挙動・仕様（`00_共通デザインガイドライン` ＆ `00_共通開発ルール` 準拠） |
 | :--- | :--- | :--- |
-| **`FULL`（Windows ダウンロード版 `.exe`）** | `build-win.mjs` (`RULER_FLICK_EDITION=FULL`) → `EditionConfig` | 全25ステージ・4体同時乱戦・全32種文具＆スキン・P2P通信・ルール編集・GIF保存すべて無制限解放 |
-| **`WEB_TRIAL`（HTML5 ブラウザ体験版）** | `vite build` (`__APP_EDITION__='WEB_TRIAL'`) → `EditionConfig` | ブラウザ上で操作感と創発物理を体験させ、ダウンロード製品版へ誘導するテストプレイ専用ビルド |
-| `└─ 体験開放範囲` | `GameBattleViewModel` | ソロ Stage 1〜5、ローカル2P試遊、購買部全32種のスペック＆ブラックジョーク図鑑閲覧、序盤文具9種の購入・装備、研究モード閲覧 |
-| `└─ 製品版ロック対象` | `LOCKED_ACTION` → `activeModal = 'UPGRADE_DL'` | Stage 6〜25、`👑 4体乱戦`、上位＆カオス闇文具23種の購入、P2Pオンライン対戦、カスタムルール編集、GIF出力 |
-| `└─ ダウンロード版導線` | `OPEN_DOWNLOAD_URL` (`UpgradeModal` / 常設DLボタン) | ホーム画面常設の `📥 完全版を入手` ボタン・Stage 5 制覇リザルト・ロック項目タップ時の専用案内モーダルからストアのダウンロード欄（`https://k1031oct.itch.io/ruler-flick#download`）へ直結遷移 |
+| **`src/ui/SeriesShell.ts`** | `GameBattleUiState` → `Renderer` / 各Screen | 全6作共通の**黒板スレート（`#1B2A24` / `#24362F`）× 生成りチョーク（`#F4F1EA`）× 黄チョーク（`#F2B705`）× 赤ペン採点（`#E05A47`）**UIシェル |
+| `└─ 高さ48px固定 上部計器HUD` | `SeriesShell.drawTopHud` | 左：タイトルロゴ＋`[SERIES: 01/06]`刻印 / 中央：等幅計器スコア・ステージ / 右：研究モード`🔬`・全画面`⛶`・音`♪`・図解`?` |
+| `└─ 採点用紙リザルトモーダル` | `SeriesShell.drawGradingResultModal` | **赤ペン先生の手描き二重渦巻き「花丸スタンプ◎」演出** ＋ `[SERIES: 01/06]` 刻印 ＋ 共通バイラル共有ドック |
+| **`src/share/SeriesShareKit.ts`** | `ReplayEngine` + `GifExporter` 統合 | 全作共通のURL共有（`?replay=` クリップボードコピー＆`URL COPIED!`チョーク通知＆Web Share API）、黒板枠＋透かし入りGIF89a保存（`<game>_<timestamp>.gif`）、X投稿インテント起動（**WEB試遊版でも全開放**） |
+| **`WEB_TRIAL`（`IS_WEB_DEMO`）** | `vite build` → `EditionConfig` | 基本無料（\$0 / 寄付歓迎）の入口となるブラウザテストプレイ版。Stage 1〜5・ローカル2P・全32種図鑑閲覧・GIF保存・URL/Xシェアを開放し、Stage 6〜25・4体乱戦・上位闇文具は無料のWindowsダウンロード本編（`RulerFlick.exe`）へ誘導 |
