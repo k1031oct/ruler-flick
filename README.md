@@ -1,7 +1,7 @@
 # RULER FLICK `[SERIES: 01/06]` (V2.7: SURREAL SCHOOL LAB MASTER TEMPLATE)
 
 * **itch.io Store**: https://k1031oct.itch.io/ruler-flick
-* **GitHub Repository**: https://github.com/k1031oct/FirstGamePackage
+* **GitHub Repository**: https://github.com/k1031oct/ruler-flick
 
 小学生時代の「定規戦争（えんぴつキャップで定規の端を押し付けて弾き、相手の定規を机から落とす遊び）」を、**シュールで哀愁漂う日本の学校ブラックジョーク世界観 × 黒板スレート計器デザイン × 真俯瞰2.5D/3Dハイブリッド物理演算 × 高解像度「空間パケット（Spatial Packet Field）」環境シミュレーション**で再現したPC・モバイル対応物理マイクロゲームです。
 
@@ -33,7 +33,7 @@
 ## ディレクトリ構成
 
 ```text
-FirstGamePackage/
+ShortGames/ruler-flick/
 ├── README.md
 ├── CHANGELOG.md                           # Keep a Changelog 準拠の更新履歴
 ├── DATA_FLOW.md                           # データフロー定義書（Source of Truth）

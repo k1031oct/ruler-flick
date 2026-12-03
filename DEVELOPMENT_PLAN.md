@@ -1,6 +1,6 @@
 # DEVELOPMENT_PLAN.md — "RULER FLICK" V2.5 アップデート実装計画書
 
-本書は [V2.5 アップデート仕様書（バグ修正＆シュール学園ブラックジョーク刷新）.md](file:///c:/Engineering/FirstGamePackage/V2.5%20%E3%82%A2%E3%83%83%E3%83%97%E3%83%87%E3%83%BC%E3%83%88%E4%BB%95%E6%A7%98%E6%9B%B8%EF%BC%88%E3%83%90%E3%82%B0%E4%BF%AE%E6%AD%A3%EF%BC%86%E3%82%B7%E3%83%A5%E3%83%BC%E3%83%AB%E5%AD%A6%E5%9C%92%E3%83%96%E3%83%A9%E3%83%83%E3%82%AF%E3%82%B8%E3%83%A7%E3%83%BC%E3%82%AF%E5%88%B7%E6%96%B0%EF%BC%89.md) および [DATA_FLOW.md](file:///c:/Engineering/FirstGamePackage/DATA_FLOW.md) に基づき、V2.5 全改修の実装手順と検証基準を定める。
+本書は [V2.5 アップデート仕様書（バグ修正＆シュール学園ブラックジョーク刷新）.md](./V2.5%20%E3%82%A2%E3%83%83%E3%83%97%E3%83%87%E3%83%BC%E3%83%88%E4%BB%95%E6%A7%98%E6%9B%B8%EF%BC%88%E3%83%90%E3%82%B0%E4%BF%AE%E6%AD%A3%EF%BC%86%E3%82%B7%E3%83%A5%E3%83%BC%E3%83%AB%E5%AD%A6%E5%9C%92%E3%83%96%E3%83%A9%E3%83%83%E3%82%AF%E3%82%B8%E3%83%A7%E3%83%BC%E3%82%AF%E5%88%B7%E6%96%B0%EF%BC%89.md) および [DATA_FLOW.md](./DATA_FLOW.md) に基づき、V2.5 全改修の実装手順と検証基準を定める。
 
 ---
 

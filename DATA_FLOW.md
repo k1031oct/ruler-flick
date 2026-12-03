@@ -1,6 +1,6 @@
 # DATA_FLOW.md — "RULER FLICK" Master V2.0 データフロー定義書（Source of Truth）
 
-本書はプロジェクト憲法および [MASTER_SPEC_V2_ALL_IN_ONE.md](file:///c:/Engineering/FirstGamePackage/MASTER_SPEC_V2_ALL_IN_ONE.md) に基づき、**RULER FLICK 完全統合 V2.0** の全モジュール構造・決定論的物理・ポイント経済・ドラフト配置・2P対戦・リプレイ研究モード・文字ゼロ動作アニメーション図解のデータフロー（Source of Truth）を定義する。  
+本書はプロジェクト憲法および [MASTER_SPEC_V2_ALL_IN_ONE.md](./MASTER_SPEC_V2_ALL_IN_ONE.md) に基づき、**RULER FLICK 完全統合 V2.0** の全モジュール構造・決定論的物理・ポイント経済・ドラフト配置・2P対戦・リプレイ研究モード・文字ゼロ動作アニメーション図解のデータフロー（Source of Truth）を定義する。  
 すべての実装は MVVM + Repository パターンおよび単方向データフロー（UDF）を厳守する。
 
 ---
