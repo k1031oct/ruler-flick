@@ -1,3 +1,4 @@
+import { SeriesAudioKit } from '../audio/SeriesAudioKit';
 import type { DeskTheme } from '../data/StageData';
 
 /**
@@ -8,6 +9,7 @@ import type { DeskTheme } from '../data/StageData';
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  public readonly audioKit = new SeriesAudioKit();
   private slideGain: GainNode | null = null;
   private slideFilter: BiquadFilterNode | null = null;
   private ambientBus: GainNode | null = null;
@@ -40,6 +42,7 @@ export class SoundEngine {
 
       this.whiteNoiseBuffer = this.createWhiteNoiseBuffer(this.ctx, 1.0);
       this.pinkNoiseBuffer = this.createPinkNoiseBuffer(this.ctx, 2.5);
+      this.audioKit.attachContext(this.ctx, this.masterGain, this.whiteNoiseBuffer);
       this.setupContinuousSlideLoop();
       this.setupSchoolAmbientBed();
     }

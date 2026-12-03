@@ -1,10 +1,24 @@
 {
   "name": "ruler-flick",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "description": "SURREAL SCHOOL LAB [01/06] - Top-down 2.5D/3D hybrid physics & spatial packet environment micro-game",
   "license": "Proprietary",
+  "seriesMeta": {
+    "gameId": "ruler-flick",
+    "seriesIndex": "01/06",
+    "title": "RULER FLICK",
+    "subtitle": "SURREAL SCHOOL DESK PHYSICS",
+    "taglineJa": "黒板スレート × 放課後の定規戦争 4D空間パケット物理バトル",
+    "storeUrl": "https://k1031oct.itch.io/ruler-flick",
+    "hashtags": [
+      "RulerFlick",
+      "SurrealSchoolLab",
+      "indiegame",
+      "gamedev"
+    ]
+  },
   "scripts": {
     "dev": "vite",
     "test": "node scripts/run-tests.mjs",
@@ -12,7 +26,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "build:win": "node scripts/build-win.mjs",
-    "generate:assets": "node scripts/generate-assets.mjs",
+    "generate:assets": "node scripts/series-cli/index.mjs cover",
+    "series:promo": "node scripts/series-cli/index.mjs promo",
     "deploy:web": "npm run build && node scripts/deploy-itch.mjs --web-only",
     "deploy": "node scripts/deploy-itch.mjs"
   },

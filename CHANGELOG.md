@@ -4,6 +4,18 @@ All notable changes to **RULER FLICK** (SURREAL SCHOOL LAB / 4D SPACE MICRO-GAME
 
 ---
 
+## [2.7.0] - 2026-12-03 — SURREAL SCHOOL LAB Series Common Foundation & CLI Update
+
+### Added
+- **全6作品共通 アーキテクチャ基盤モジュール5種の新設・統合 (`00_共通開発ルール_デプロイ・リリース運用ガイド` Sec 2 完全準拠)**:
+  - **`src/store/SeriesProfileStore.ts` & `src/ui/CatalogShopModal.ts`**: ゲームID別名前空間（`4d_series_ruler-flick_save`）によるセーブ分離・旧データ自動マイグレーション、および黒板スレートデザイン共通の汎用ショップモーダル基盤。
+  - **`src/audio/SeriesAudioKit.ts`**: 外部音声ファイルゼロの材質別リアルタイム合成音（`paper`, `rubber`, `water`, `ice`, `metal`, `wood`, `acrylic`）、ペンタトニック上昇コンボ音、赤ペン先生の花丸スタンプ押印音、発射臨界ゲージ警告ビープ。
+  - **`src/store/StoreBridge.ts`**: `IS_WEB_DEMO` ビルドフラグ一元管理 ＆ 基本無料の本編ダウンロード（`#download`）・開発応援ドネーション（`/purchase` Donate）一体型黒板モーダル。
+  - **`src/core/DailyChallengeEngine.ts`**: サーバー不要・純粋TS（FNV-1a ＋ Mulberry32）による日付共通シード生成（「📅 本日の課題」ワンクリック出撃）＆ 目標ターン付き挑戦状URL（`?seed=...&stage=...&target=...`）発行・直リンク起動。
+  - **`scripts/series-cli/index.mjs`**: `package.json (seriesMeta)` から黒板スレート＋赤ペン花丸＋`[SERIES: 01/06]` 刻印カバー画像（`store-assets/cover.png` `630x500`）および Devlog / X 告知テンプレート（`store-assets/PROMO_KIT.md`）を自動生成する共通 CLI。
+
+---
+
 ## [2.6.0] - 2026-12-03 — SURREAL SCHOOL LAB Series Design & Share Kit Update
 
 ### Added

@@ -1,65 +1,55 @@
+import {
+  getSeriesBuildEdition,
+  isWebDemoBuild,
+  setSeriesEditionOverrideForTest,
+  StoreBridge,
+  type SeriesBuildEdition
+} from '../store/StoreBridge';
 import type { StationeryCategory } from './StationeryCatalog';
 
-declare const __APP_EDITION__: string | undefined;
+export type AppEdition = SeriesBuildEdition;
 
-export type AppEdition = 'WEB_TRIAL' | 'FULL';
-
-/**
- * ストアのダウンロード製品版 URL（itch.io ダウンロードセクション直結）
- */
-export const DOWNLOAD_EDITION_URL = 'https://k1031oct.itch.io/ruler-flick#download';
-
-/**
- * テストプレイ版（ブラウザ版）でプレイ可能な最大ソロステージ番号
- */
 export const TRIAL_MAX_SOLO_STAGE = 5;
 
-const TRIAL_UNLOCKED_CATALOG_IDS: Record<StationeryCategory, ReadonlySet<string>> = {
-  RULERS: new Set(['acrylic_15cm', 'bamboo_30cm', 'set_square_60']),
-  SKINS: new Set(['skin_clear_blue', 'skin_neon_yellow', 'skin_retro_wood']),
-  PENCILS: new Set(['std_hb_yellow', 'rocket_pencil', 'stubby_red_blue']),
-  CAPS: new Set(['clear_std_cap', 'eraser_top_cap', 'kneaded_eraser'])
-};
+export const RULER_FLICK_STORE_BRIDGE = new StoreBridge({
+  gameId: 'ruler-flick',
+  gameTitle: 'RULER FLICK',
+  seriesNumber: '01/06',
+  storeBaseUrl: 'https://k1031oct.itch.io/ruler-flick',
+  demoMaxStage: TRIAL_MAX_SOLO_STAGE,
+  demoUnlockedByCategory: {
+    RULERS: new Set(['acrylic_15cm', 'bamboo_30cm', 'set_square_60']),
+    SKINS: new Set(['skin_clear_blue', 'skin_neon_yellow', 'skin_retro_wood']),
+    PENCILS: new Set(['pencil_hb', 'pencil_rocket', 'stubby_red_blue']),
+    CAPS: new Set(['cap_clear', 'cap_eraser_top', 'kneaded_eraser'])
+  },
+  fullFeaturesList: [
+    '✓ 全25ステージ完全収録（39.8℃の鉄机・水筒結露・西日ゴボ・生徒会長戦）',
+    '✓ 👑 4体同時サバイバル乱戦「バトルロイヤル（ROYAL）」モード無制限解放',
+    '✓ 全32種の闇文具フル解放（プラコーム・バトルロッカーの足・コンパス針・両面アルミ等）',
+    '✓ 📡 P2Pオンライン通信対戦 ＆ カスタムルール自由編集・QRコード共有',
+    '✓ 基本無料（$0 / 任意の投げ銭 Donate のみ受付）・Windows 64bit 単一実行ファイル'
+  ]
+});
 
-let runtimeOverrideEdition: AppEdition | null = null;
+export const DOWNLOAD_EDITION_URL = RULER_FLICK_STORE_BRIDGE.getDownloadUrl();
 
-/**
- * 現在の実行エディションを返す
- * - Windows `.exe` パッケージビルド時は `'FULL'`
- * - Web ブラウザビルド時は `'WEB_TRIAL'`（テストプレイ体験版）
- */
 export function getAppEdition(): AppEdition {
-  if (runtimeOverrideEdition) return runtimeOverrideEdition;
-  if (typeof __APP_EDITION__ !== 'undefined' && __APP_EDITION__ === 'FULL') {
-    return 'FULL';
-  }
-  return 'WEB_TRIAL';
+  return getSeriesBuildEdition();
 }
 
 export function isWebTrialEdition(): boolean {
-  return getAppEdition() === 'WEB_TRIAL';
+  return isWebDemoBuild();
 }
 
-/**
- * 自動テスト用のエディション切替フック
- */
 export function setEditionOverrideForTest(edition: AppEdition | null): void {
-  runtimeOverrideEdition = edition;
+  setSeriesEditionOverrideForTest(edition);
 }
 
-/**
- * 指定されたショップアイテムが現在のエディションで購入・装備可能か判定する
- * （※テストプレイ版でも図鑑としてのスペック・ブラックジョーク閲覧は全32種すべて可能）
- */
 export function isCatalogItemAvailableInCurrentEdition(category: StationeryCategory, itemId: string): boolean {
-  if (!isWebTrialEdition()) return true;
-  return TRIAL_UNLOCKED_CATALOG_IDS[category].has(itemId);
+  return RULER_FLICK_STORE_BRIDGE.isShopItemAvailable(category, itemId);
 }
 
-/**
- * 指定されたソロステージ番号が現在のエディションでプレイ可能か判定する
- */
 export function isSoloStageAvailableInCurrentEdition(stageNumber: number): boolean {
-  if (!isWebTrialEdition()) return true;
-  return stageNumber <= TRIAL_MAX_SOLO_STAGE;
+  return RULER_FLICK_STORE_BRIDGE.isStageAvailable(stageNumber);
 }

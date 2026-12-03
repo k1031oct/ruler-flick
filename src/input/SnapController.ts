@@ -11,6 +11,8 @@ export type UiActionPayload =
   | { readonly type: 'OPEN_MODAL'; readonly modal: ActiveModal }
   | { readonly type: 'OPEN_UPGRADE_MODAL'; readonly reason: string }
   | { readonly type: 'OPEN_DOWNLOAD_URL' }
+  | { readonly type: 'OPEN_DONATE_URL' }
+  | { readonly type: 'START_DAILY_CHALLENGE' }
   | { readonly type: 'CLOSE_MODAL' }
   | { readonly type: 'TOGGLE_MUTE' }
   | { readonly type: 'TOGGLE_FULLSCREEN' }

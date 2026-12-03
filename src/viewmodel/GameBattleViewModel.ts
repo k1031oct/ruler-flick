@@ -1,4 +1,5 @@
 import { AIController, type AIShotPlan } from '../core/AIController';
+import { DailyChallengeEngine } from '../core/DailyChallengeEngine';
 import { FIXED_DT, extractEulerAndFlip, PhysicsWorld, type Owner } from '../core/PhysicsWorld';
 import { freshSeed, mixSeed, PRNG } from '../core/PRNG';
 import { ReplayEngine, type ReplayPayload, type TurnShotRecord } from '../core/ReplayEngine';
@@ -10,6 +11,7 @@ import {
   isCatalogItemAvailableInCurrentEdition,
   isSoloStageAvailableInCurrentEdition,
   isWebTrialEdition,
+  RULER_FLICK_STORE_BRIDGE,
   TRIAL_MAX_SOLO_STAGE
 } from '../data/EditionConfig';
 import {
@@ -163,13 +165,25 @@ export class GameBattleViewModel {
   }
 
   /**
-   * 起動時の URL パラメータ (?replay=...) があれば決定論的リプレイ再生を開始する
+   * 起動時の URL パラメータ (?replay=... または ?seed=...&target=... 挑戦状) があれば自動開始する
    */
   public tryStartFromReplayParam(searchStr: string): boolean {
     const payload = ReplayEngine.parseFromParam(searchStr);
-    if (!payload) return false;
-    this.startReplayPlayback(payload);
-    return true;
+    if (payload) {
+      this.startReplayPlayback(payload);
+      return true;
+    }
+    const challenge = DailyChallengeEngine.parseChallengeQuery(searchStr);
+    if (challenge) {
+      this.activeModal = 'NONE';
+      const safeStage = isSoloStageAvailableInCurrentEdition(challenge.stageNumber) ? challenge.stageNumber : 1;
+      this.startSoloBattle(safeStage, challenge.seed);
+      const tag = challenge.dailyDateKey ? `DAILY ${challenge.dailyDateKey}` : `SEED #${challenge.seed}`;
+      const par = challenge.targetTurns ? ` (目標 ${challenge.targetTurns}手以内)` : '';
+      this.showToast(`🎯 挑戦状起動 [${tag}]${par}`);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -518,6 +532,26 @@ export class GameBattleViewModel {
       case 'OPEN_DOWNLOAD_URL': {
         this.soundEngine.playPurchase();
         this.openExternalDownloadPage();
+        break;
+      }
+
+      case 'OPEN_DONATE_URL': {
+        this.soundEngine.playPurchase();
+        const ok = RULER_FLICK_STORE_BRIDGE.openDonatePage();
+        this.showToast(ok ? '☕ 応援ドネーション画面を開きました！感謝！' : 'ストアURLをコピーしました！');
+        break;
+      }
+
+      case 'START_DAILY_CHALLENGE': {
+        this.soundEngine.playUiClick();
+        const maxSt = isWebTrialEdition() ? TRIAL_MAX_SOLO_STAGE : this.stageRepo.getTotalStages();
+        const daily = DailyChallengeEngine.getDailyChallenge({
+          gameId: 'ruler-flick',
+          maxSelectableStage: maxSt
+        });
+        this.activeModal = 'NONE';
+        this.startSoloBattle(daily.stageNumber, daily.seed);
+        this.showToast(`📅 本日の課題 [${daily.dateKey}] 第${daily.stageNumber}話 / PAR:${daily.targetTurns}手`);
         break;
       }
 
@@ -1006,6 +1040,7 @@ export class GameBattleViewModel {
       this.prevCreakRatio = params.bendRatio;
       this.soundEngine.playCreak(params.bendRatio);
     }
+    this.soundEngine.audioKit.playLimitGaugeWarning(params.distanceToEdgeRatio);
   }
 
   public onEdgeSnapFire(params: { anchorLocal: Vec2; launchDirWorld: Vec2; chargePower: number }): void {
@@ -1333,7 +1368,8 @@ export class GameBattleViewModel {
             this.royalPlacement = placement;
             const winnerOwner: Owner = !p1Fallen ? 'P1' : (aliveRulers[0]?.owner ?? 'P2');
             this.matchWinner = winnerOwner;
-            this.soundEngine.playResult(placement === 1);
+            if (placement === 1) this.soundEngine.audioKit.playHanamaruStamp();
+            else this.soundEngine.playResult(false);
             this.settleRoyalEconomy(placement);
             this.turnPhase = 'MATCH_RESULT';
             this.phaseTimerSec = 0;
@@ -1348,7 +1384,8 @@ export class GameBattleViewModel {
               this.initRoundOrDraft();
             } else {
               this.matchWinner = res.matchWinner;
-              this.soundEngine.playResult(res.matchWinner === 'P1');
+              if (res.matchWinner === 'P1') this.soundEngine.audioKit.playHanamaruStamp();
+              else this.soundEngine.playResult(false);
               this.settleMatchEconomy(res.matchWinner === 'P1');
               this.turnPhase = 'MATCH_RESULT';
               this.phaseTimerSec = 0;

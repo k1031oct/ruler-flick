@@ -1,4 +1,5 @@
 import type { CapSpecId, PencilSpecId, RulerSkinId, RulerSpecId } from '../data/StationeryCatalog';
+import { SeriesProfileStore } from '../store/SeriesProfileStore';
 
 export interface PlayerProfileState {
   readonly points: number;
@@ -13,85 +14,129 @@ export interface PlayerProfileState {
   readonly equippedPencilId: PencilSpecId;
   readonly equippedCapId: CapSpecId;
   readonly tutorialSeen: boolean;
-  /** 図解オーバーレイで紹介済みの空間ギミック */
   readonly seenGimmicks: ReadonlyArray<string>;
 }
 
-const PROFILE_STORAGE_KEY = 'ruler_flick_master_profile_v2';
+interface RulerFlickCustomSave {
+  readonly ownedRulers: ReadonlyArray<RulerSpecId>;
+  readonly ownedSkins: ReadonlyArray<RulerSkinId>;
+  readonly ownedPencils: ReadonlyArray<PencilSpecId>;
+  readonly ownedCaps: ReadonlyArray<CapSpecId>;
+  readonly seenGimmicks: ReadonlyArray<string>;
+}
+
+const LEGACY_PROFILE_KEY = 'ruler_flick_master_profile_v2';
 
 /**
- * 所持PT・所持品・表面デザインスキン・装備マイセットの永続化ストア
+ * RULER FLICK 用プロファイル永続化アダプタ
+ * 裏側でシリーズ共通基盤 `SeriesProfileStore` (`4d_series_ruler-flick_save`) を駆動し、旧セーブも自動引き継ぎする
  */
 export class PlayerProfileStore {
-  private state: PlayerProfileState;
+  private readonly seriesStore: SeriesProfileStore<RulerFlickCustomSave>;
 
-  public constructor(private readonly maxStages = 25) {
-    this.state = this.load();
+  public constructor(maxStages = 25) {
+    this.seriesStore = new SeriesProfileStore<RulerFlickCustomSave>({
+      gameId: 'ruler-flick',
+      initialPoints: 120,
+      maxStages,
+      defaultUnlockedIds: ['acrylic_15cm', 'skin_clear_blue', 'pencil_hb', 'cap_clear'],
+      defaultEquippedMap: {
+        RULERS: 'acrylic_15cm',
+        SKINS: 'skin_clear_blue',
+        PENCILS: 'pencil_hb',
+        CAPS: 'cap_clear'
+      },
+      defaultCustom: {
+        ownedRulers: ['acrylic_15cm'],
+        ownedSkins: ['skin_clear_blue'],
+        ownedPencils: ['pencil_hb'],
+        ownedCaps: ['cap_clear'],
+        seenGimmicks: []
+      },
+      legacyStorageKey: LEGACY_PROFILE_KEY,
+      migrateLegacy: (raw) => {
+        if (!raw || typeof raw !== 'object') return null;
+        const p = raw as Partial<PlayerProfileState>;
+        return {
+          points: p.points ?? 120,
+          unlockedStage: p.unlockedStage ?? 1,
+          clearedStages: p.clearedStages ?? [],
+          equippedMap: {
+            RULERS: p.equippedRulerId ?? 'acrylic_15cm',
+            SKINS: p.equippedSkinId ?? 'skin_clear_blue',
+            PENCILS: p.equippedPencilId ?? 'pencil_hb',
+            CAPS: p.equippedCapId ?? 'cap_clear'
+          },
+          settings: {
+            muted: false,
+            tutorialSeen: Boolean(p.tutorialSeen)
+          },
+          custom: {
+            ownedRulers: p.ownedRulers?.length ? p.ownedRulers : ['acrylic_15cm'],
+            ownedSkins: p.ownedSkins?.length ? p.ownedSkins : ['skin_clear_blue'],
+            ownedPencils: p.ownedPencils?.length ? p.ownedPencils : ['pencil_hb'],
+            ownedCaps: p.ownedCaps?.length ? p.ownedCaps : ['cap_clear'],
+            seenGimmicks: p.seenGimmicks ?? []
+          }
+        };
+      }
+    });
+  }
+
+  public getSeriesStore(): SeriesProfileStore<RulerFlickCustomSave> {
+    return this.seriesStore;
   }
 
   public getState(): PlayerProfileState {
-    return this.state;
-  }
-
-  public update(updater: (prev: PlayerProfileState) => PlayerProfileState): PlayerProfileState {
-    this.state = updater(this.state);
-    this.save();
-    return this.state;
-  }
-
-  private defaultState(): PlayerProfileState {
+    const rec = this.seriesStore.getState();
     return {
-      points: 120,
-      unlockedStage: 1,
-      clearedStages: [],
-      ownedRulers: ['acrylic_15cm'],
-      ownedSkins: ['skin_clear_blue'],
-      ownedPencils: ['pencil_hb'],
-      ownedCaps: ['cap_clear'],
-      equippedRulerId: 'acrylic_15cm',
-      equippedSkinId: 'skin_clear_blue',
-      equippedPencilId: 'pencil_hb',
-      equippedCapId: 'cap_clear',
-      tutorialSeen: false,
-      seenGimmicks: []
+      points: rec.points,
+      unlockedStage: rec.unlockedStage,
+      clearedStages: rec.clearedStages,
+      ownedRulers: rec.custom.ownedRulers,
+      ownedSkins: rec.custom.ownedSkins,
+      ownedPencils: rec.custom.ownedPencils,
+      ownedCaps: rec.custom.ownedCaps,
+      equippedRulerId: (rec.equippedMap.RULERS as RulerSpecId) ?? 'acrylic_15cm',
+      equippedSkinId: (rec.equippedMap.SKINS as RulerSkinId) ?? 'skin_clear_blue',
+      equippedPencilId: (rec.equippedMap.PENCILS as PencilSpecId) ?? 'pencil_hb',
+      equippedCapId: (rec.equippedMap.CAPS as CapSpecId) ?? 'cap_clear',
+      tutorialSeen: rec.settings.tutorialSeen,
+      seenGimmicks: rec.custom.seenGimmicks
     };
   }
 
-  private load(): PlayerProfileState {
-    const def = this.defaultState();
-    try {
-      const storage = (globalThis as { localStorage?: Storage }).localStorage;
-      if (!storage) return def;
-      const raw = storage.getItem(PROFILE_STORAGE_KEY);
-      if (!raw) return def;
-      const p = JSON.parse(raw) as Partial<PlayerProfileState>;
-      return {
-        points: typeof p.points === 'number' && p.points >= 0 ? Math.floor(p.points) : def.points,
-        unlockedStage:
-          typeof p.unlockedStage === 'number' ? Math.max(1, Math.min(this.maxStages, Math.floor(p.unlockedStage))) : 1,
-        clearedStages: Array.isArray(p.clearedStages) ? p.clearedStages : [],
-        ownedRulers: Array.isArray(p.ownedRulers) && p.ownedRulers.length > 0 ? p.ownedRulers : def.ownedRulers,
-        ownedSkins: Array.isArray(p.ownedSkins) && p.ownedSkins.length > 0 ? p.ownedSkins : def.ownedSkins,
-        ownedPencils: Array.isArray(p.ownedPencils) && p.ownedPencils.length > 0 ? p.ownedPencils : def.ownedPencils,
-        ownedCaps: Array.isArray(p.ownedCaps) && p.ownedCaps.length > 0 ? p.ownedCaps : def.ownedCaps,
-        equippedRulerId: p.equippedRulerId ?? def.equippedRulerId,
-        equippedSkinId: p.equippedSkinId ?? def.equippedSkinId,
-        equippedPencilId: p.equippedPencilId ?? def.equippedPencilId,
-        equippedCapId: p.equippedCapId ?? def.equippedCapId,
-        tutorialSeen: Boolean(p.tutorialSeen),
-        seenGimmicks: Array.isArray(p.seenGimmicks) ? p.seenGimmicks : []
-      };
-    } catch {
-      return def;
-    }
-  }
-
-  private save(): void {
-    try {
-      const storage = (globalThis as { localStorage?: Storage }).localStorage;
-      storage?.setItem(PROFILE_STORAGE_KEY, JSON.stringify(this.state));
-    } catch {
-      // ストレージ容量制限時もインメモリ状態で続行
-    }
+  public update(updater: (prev: PlayerProfileState) => PlayerProfileState): PlayerProfileState {
+    const next = updater(this.getState());
+    this.seriesStore.update((prevRec) => ({
+      ...prevRec,
+      points: next.points,
+      unlockedStage: next.unlockedStage,
+      clearedStages: next.clearedStages,
+      unlockedIds: [
+        ...next.ownedRulers,
+        ...next.ownedSkins,
+        ...next.ownedPencils,
+        ...next.ownedCaps
+      ],
+      equippedMap: {
+        RULERS: next.equippedRulerId,
+        SKINS: next.equippedSkinId,
+        PENCILS: next.equippedPencilId,
+        CAPS: next.equippedCapId
+      },
+      settings: {
+        ...prevRec.settings,
+        tutorialSeen: next.tutorialSeen
+      },
+      custom: {
+        ownedRulers: next.ownedRulers,
+        ownedSkins: next.ownedSkins,
+        ownedPencils: next.ownedPencils,
+        ownedCaps: next.ownedCaps,
+        seenGimmicks: next.seenGimmicks
+      }
+    }));
+    return this.getState();
   }
 }

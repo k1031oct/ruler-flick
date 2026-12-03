@@ -426,6 +426,18 @@ export class HomeScreen {
       registerHit
     );
 
+    SeriesShell.drawChalkButton(
+      ctx,
+      118,
+      8,
+      128,
+      38,
+      '📅 本日の課題',
+      { active: true, accent: SERIES_COLORS.accentSuccess, fontSize: 11.5 },
+      { type: 'START_DAILY_CHALLENGE' },
+      registerHit
+    );
+
     if (isWebTrial) {
       SeriesShell.drawChalkButton(
         ctx,

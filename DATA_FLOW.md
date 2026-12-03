@@ -95,4 +95,9 @@
 | `└─ 高さ48px固定 上部計器HUD` | `SeriesShell.drawTopHud` | 左：タイトルロゴ＋`[SERIES: 01/06]`刻印 / 中央：等幅計器スコア・ステージ / 右：研究モード`🔬`・全画面`⛶`・音`♪`・図解`?` |
 | `└─ 採点用紙リザルトモーダル` | `SeriesShell.drawGradingResultModal` | **赤ペン先生の手描き二重渦巻き「花丸スタンプ◎」演出** ＋ `[SERIES: 01/06]` 刻印 ＋ 共通バイラル共有ドック |
 | **`src/share/SeriesShareKit.ts`** | `ReplayEngine` + `GifExporter` 統合 | 全作共通のURL共有（`?replay=` クリップボードコピー＆`URL COPIED!`チョーク通知＆Web Share API）、黒板枠＋透かし入りGIF89a保存（`<game>_<timestamp>.gif`）、X投稿インテント起動（**WEB試遊版でも全開放**） |
-| **`WEB_TRIAL`（`IS_WEB_DEMO`）** | `vite build` → `EditionConfig` | 基本無料（\$0 / 寄付歓迎）の入口となるブラウザテストプレイ版。Stage 1〜5・ローカル2P・全32種図鑑閲覧・GIF保存・URL/Xシェアを開放し、Stage 6〜25・4体乱戦・上位闇文具は無料のWindowsダウンロード本編（`RulerFlick.exe`）へ誘導 |
+| **`src/store/SeriesProfileStore.ts`** | `4d_series_<game_id>_save` (`localStorage`) | 全作共通セーブ・PT経済・ハイスコア・アンロック・設定永続化基盤（旧キーからの後方互換マイグレーション内蔵）＆汎用黒板ショップUI（`src/ui/CatalogShopModal.ts`）連携 |
+| **`src/store/StoreBridge.ts`** | `__IS_WEB_DEMO__` ビルドフラグ → 各ViewModel/Modal | WEBテストプレイ版（`IS_WEB_DEMO = true`）とWindowsダウンロード本編（`IS_WEB_DEMO = false`）の自動切り分け、および itch.io 無料本編ダウンロード・応援寄付（Donate）モーダル誘導ドック |
+| **`src/audio/SeriesAudioKit.ts`** | Web Audio API 合成プリセット → `SoundEngine` | 外部音声ゼロの共通マテリアル別ヒット音（`paper` / `rubber` / `water` / `ice` / `metal` / `acrylic`）、コンボ上昇スケール音、赤ペン花丸スタンプ押印音、限界ゲージ警告音 |
+| **`src/core/DailyChallengeEngine.ts`** | `YYYY-MM-DD + gameId` → `PRNG` (Mulberry32) | サーバー不要の純粋TSデイリーシード＆「本日の課題ステージ」決定、目標スコア付き挑戦状URL（`?seed=...&target=...`）生成・解析 |
+| **`scripts/series-cli/`** | `package.json (seriesMeta)` → `store-assets/` | 黒板スレート背景＋タイトル＋`[SERIES: 01/06]`バッジ入り itch.io カバー画像（`630×500`）自動生成、およびX告知文・Devlogテンプレート一括出力CLI |
+| **`WEB_TRIAL`（`IS_WEB_DEMO`）** | `vite build` → `StoreBridge` | 基本無料（\$0 / 寄付歓迎）の入口となるブラウザテストプレイ版。Stage 1〜5・本日の課題（Daily Challenge）・ローカル2P・全32種図鑑閲覧・GIF保存・URL/Xシェアを開放し、Stage 6〜25・4体乱戦・上位闇文具は無料のWindowsダウンロード本編（`RulerFlick.exe`）へ誘導 |
