@@ -16,9 +16,12 @@ import type {
 } from '../viewmodel/GameBattleUiState';
 import { ResearchOverlay } from './ResearchOverlay';
 import { CharacterDirector } from './CharacterDirector';
+import type { RulerTexture, World3D } from './three/World3D';
 import { ParticleField } from './fx/ParticleFx';
 import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
 import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
+import { bakeClassroomBackdrop } from './illust/ClassroomBackdrop';
+import { svgGeneration } from './illust/SvgRaster';
 import {
   drawDustMotes,
   drawGravityShockwave,
@@ -78,6 +81,17 @@ export class Renderer implements ViewportCoordinateMapper {
   private readonly fallBurstIds = new Set<string>();
   private prevPhase: GameBattleUiState['turnPhase'] | null = null;
   private prevStageKey = '';
+  // ---- 2.5D（Three.js）ワールド ----
+  private world3d: World3D | null = null;
+  private projector3D = false;
+  private paintingTexture = false;
+  private rawW = 1280;
+  private rawH = 760;
+  private decalPpc = 10;
+  private charTexW = 640;
+  private charTexH = 240;
+  private lastOpponentHead3D: { headCenter: Vec2; headRadius: number } | null = null;
+  private lastImpactSeen = -1;
 
   private uiHitRegions: UiHitRegion[] = [];
   private hasActiveModal = false;
@@ -113,6 +127,20 @@ export class Renderer implements ViewportCoordinateMapper {
     }
   }
 
+  /** 【2.5D】Three.js ワールドを接続する（WebGL が使えない環境では呼ばれず、従来の 2D 描画のまま） */
+  public attachWorld3D(world: World3D, decalPpc: number, charTexW: number, charTexH: number): void {
+    this.world3d = world;
+    this.decalPpc = decalPpc;
+    this.charTexW = charTexW;
+    this.charTexH = charTexH;
+    this.cachedGridUid = -1;
+    world.resize(this.rawW, this.rawH, this.dpr, this.viewportW, this.viewportH);
+  }
+
+  public get world(): World3D | null {
+    return this.world3d;
+  }
+
   public getCanvas(): HTMLCanvasElement {
     return this.canvas;
   }
@@ -131,11 +159,15 @@ export class Renderer implements ViewportCoordinateMapper {
     this.canvas.height = Math.floor(rawH * this.dpr);
     this.cachedGridUid = -1;
     this.backdropKey = '';
+    this.rawW = rawW;
+    this.rawH = rawH;
+    this.world3d?.resize(rawW, rawH, this.dpr, this.viewportW, this.viewportH);
   }
 
   public screenToWorld(clientX: number, clientY: number): Vec2 {
     const lx = clientX / this.uiScale;
     const ly = clientY / this.uiScale;
+    if (this.world3d) return this.world3d.unproject(lx, ly);
     const rx = (lx - this.centerX) / this.pxPerCm;
     const ry = -(ly - this.centerY) / this.pxPerCm;
     const c = Math.cos(-this.boardRotRad);
@@ -147,6 +179,7 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   public worldToScreen = (wx: number, wy: number): Vec2 => {
+    if (this.projector3D && this.world3d) return this.world3d.project(wx, wy, 0);
     const c = Math.cos(this.boardRotRad);
     const s = Math.sin(this.boardRotRad);
     const rx = wx * c - wy * s;
@@ -205,24 +238,66 @@ export class Renderer implements ViewportCoordinateMapper {
     this.centerY =
       (state.route === 'HOME' ? this.viewportH * 0.49 : this.viewportH * 0.52) + state.cameraShake.offsetY;
 
+    const w3 = this.world3d;
+    if (w3) {
+      // 【2.5D】カメラを机に合わせ、以降の worldToScreen は 3D 投影で行う
+      this.projector3D = false;
+      w3.frame({
+        vw: this.viewportW,
+        vh: this.viewportH,
+        boardRotRad: this.boardRotRad,
+        shakeX: state.cameraShake.offsetX,
+        shakeY: state.cameraShake.offsetY,
+        centerY: state.route === 'HOME' ? this.viewportH * 0.52 : this.viewportH * 0.6,
+        fitW: this.viewportW * 0.8,
+        fitH: (this.viewportH - 108) * 0.7
+      });
+      this.projector3D = true;
+      this.pxPerCm = w3.pxPerCmAtCenter();
+    }
+
     this.trackTransitions(state, safeDt);
 
     if (this.cachedGridUid !== state.packetGrid.uid || !this.deskSurfaceCanvas) {
-      this.bakeDeskSurface(state.stageConfig, state.packetGrid);
+      if (w3) {
+        // 3D の天板テクスチャは画面の大きさに関係なく高解像度で焼く
+        const saved = this.pxPerCm;
+        this.pxPerCm = 16;
+        this.bakeDeskSurface(state.stageConfig, state.packetGrid);
+        this.pxPerCm = saved;
+      } else {
+        this.bakeDeskSurface(state.stageConfig, state.packetGrid);
+      }
       this.cachedGridUid = state.packetGrid.uid;
     }
 
     const projectedRulers = this.resolveDisplayedRulers(state);
 
+    if (w3) {
+      this.render3DWorld(w3, state, projectedRulers, safeDt, dt);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.scale(this.dpr * this.uiScale, this.dpr * this.uiScale);
 
+    this.zeroGFloating = state.zeroG.active && state.route === 'BATTLE';
+    const deskFrame = this.computeDeskScreenFrame(state.stageConfig);
+    const showPeople = state.route === 'BATTLE' && !state.isVersusMode && !state.isBattleRoyale && state.opponentNpc !== null;
+    let opponentHead: { headCenter: Vec2; headRadius: number } | null = null;
+    const cursorScreen = state.cursorState.isCpuVirtualCap
+      ? this.worldToScreen(state.cursorState.worldPos.x, state.cursorState.worldPos.y)
+      : { x: state.cursorState.screenPos.x / this.uiScale, y: state.cursorState.screenPos.y / this.uiScale };
+    if (w3) {
+      opponentHead = this.lastOpponentHead3D;
+    } else {
     // 1. フロア背景
     this.drawRoomFloorBackground(ctx, state.stageConfig);
     // 1.5 【V3.0】無重力：黒板に浮かぶ宇宙グリッド
-    this.zeroGFloating = state.zeroG.active && state.route === 'BATTLE';
     drawZeroGSpaceGrid(ctx, this.viewportW, this.viewportH, state.zeroG, this.animClock);
-    const deskFrame = this.computeDeskScreenFrame(state.stageConfig);
 
     // 2. 机外落下中の定規
     for (const ruler of projectedRulers) {
@@ -252,13 +327,7 @@ export class Renderer implements ViewportCoordinateMapper {
     }
     ctx.restore();
 
-    // 4.5 【V3.0】外周バリア（窓サッシ反射壁）／ソロ対戦相手の見下ろし映り込み
-    drawZeroGBarrier(ctx, deskFrame, state.zeroG, this.animClock, 2.2);
-    const showPeople = state.route === 'BATTLE' && !state.isVersusMode && !state.isBattleRoyale && state.opponentNpc !== null;
-    let opponentHead: { headCenter: Vec2; headRadius: number } | null = null;
-    const cursorScreen = state.cursorState.isCpuVirtualCap
-      ? this.worldToScreen(state.cursorState.worldPos.x, state.cursorState.worldPos.y)
-      : { x: state.cursorState.screenPos.x / this.uiScale, y: state.cursorState.screenPos.y / this.uiScale };
+    // 4.5 【V3.0】ソロ対戦相手の見下ろし映り込み
     if (showPeople && state.opponentNpc) {
       this.characters.tick(state, safeDt);
       opponentHead = this.characters.drawOpponent(ctx, state, deskFrame, this.worldToScreen, cursorScreen, this.animClock, safeDt);
@@ -272,6 +341,10 @@ export class Renderer implements ViewportCoordinateMapper {
     // 6. Zソート済みの定規＆立体障害物
     this.drawSortedEntitiesOnDesk(ctx, projectedRulers, state.obstacles);
     if (state.zeroG.active) drawDustMotes(ctx, state.dustMotes, this.worldToScreen, this.pxPerCm);
+    }
+    // 【V3.0】外周バリア（窓サッシ反射壁）
+    drawZeroGBarrier(ctx, deskFrame, state.zeroG, this.animClock, 2.2);
+    if (w3) this.particles.draw(ctx, 'under');
 
     // 6.5 【V3.0 王様護衛】王冠（常に画面上向き）＆ 操作中の駒マーカー
     for (const r of projectedRulers) {
@@ -317,7 +390,7 @@ export class Renderer implements ViewportCoordinateMapper {
     }
 
     // 8. 同心円パワーサークル・臨界リミットリング・テンションガイド
-    if (state.activeModal === 'NONE' && (state.route === 'HOME' || state.route === 'BATTLE')) {
+    if (!w3 && state.activeModal === 'NONE' && (state.route === 'HOME' || state.route === 'BATTLE')) {
       this.drawTensionGuide(ctx, state.cursorState);
       this.drawKeyboardAimGuide(ctx, state, projectedRulers);
     }
@@ -480,6 +553,176 @@ export class Renderer implements ViewportCoordinateMapper {
     return best ? this.worldToScreen(best.position3D.x, best.position3D.y) : null;
   }
 
+  // =========================================================================
+  // 【2.5D】Three.js ワールドの描画準備（デカール・キャラ板・定規メッシュ）
+  // =========================================================================
+
+  private render3DWorld(
+    w3: World3D,
+    state: GameBattleUiState,
+    rulers: ReadonlyArray<RulerRenderState>,
+    safeDt: number,
+    rawDt: number
+  ): void {
+    // 背景・机
+    this.ensureBackdrop();
+    if (this.backdropCanvas) w3.setBackdrop(this.backdropCanvas);
+    w3.setSpaceMode(state.zeroG.active && state.route === 'BATTLE');
+    if (this.deskSurfaceCanvas) {
+      w3.setStage(state.stageConfig, state.stageIndex, this.deskSurfaceCanvas, String(this.cachedGridUid));
+    }
+
+    const showPeople = state.route === 'BATTLE' && !state.isVersusMode && !state.isBattleRoyale && state.opponentNpc !== null;
+    if (showPeople) this.characters.tick(state, safeDt);
+
+    // ---- 机上デカール（上から見た 2D 座標系へ一時的に切り替える）----
+    const saved = { cx: this.centerX, cy: this.centerY, ppc: this.pxPerCm, rot: this.boardRotRad };
+    const cursorWorld = state.cursorState.isCpuVirtualCap
+      ? state.cursorState.worldPos
+      : this.screenToWorld(state.cursorState.screenPos.x, state.cursorState.screenPos.y);
+    const dctx = w3.decalCtx;
+    const W = w3.decalCanvas.width;
+    const H = w3.decalCanvas.height;
+    this.projector3D = false;
+    this.centerX = W / 2;
+    this.centerY = H / 2;
+    this.pxPerCm = this.decalPpc;
+    this.boardRotRad = 0;
+    dctx.setTransform(1, 0, 0, 1, 0, 0);
+    dctx.clearRect(0, 0, W, H);
+    dctx.save();
+    this.clipToDeskBounds(dctx, state.stageConfig);
+    this.drawSpecialPadsAndZones(dctx, state);
+    this.drawDynamicCondensationLayer(dctx, state.packetGrid);
+    this.drawSunbeamThermalLayer(dctx, state.stageConfig);
+    this.drawWindStreamLayer(dctx, state.stageConfig, state.packetGrid, rawDt);
+    if (state.activeModal === 'RESEARCH') {
+      this.researchOverlay.drawWorldAnalysisLayers(dctx, state, state.packetGrid, this.worldToScreen, this.pxPerCm);
+    }
+    this.drawEffects(dctx, state, 'under');
+    drawDustMotes(dctx, state.dustMotes, this.worldToScreen, this.pxPerCm);
+    if (state.activeModal === 'NONE' && (state.route === 'HOME' || state.route === 'BATTLE')) {
+      this.drawTensionGuide(dctx, state.cursorState);
+      this.drawKeyboardAimGuide(dctx, state, rulers);
+    }
+    // 相手の腕（机の上に乗せた前腕と、鉛筆へ伸ばす手）
+    let oppReady = false;
+    if (showPeople) {
+      const decalDesk = this.computeDeskScreenFrame(state.stageConfig);
+      const cursorDecal = this.worldToScreen(cursorWorld.x, cursorWorld.y);
+      const headRDecal = 58 * 0.15 * this.decalPpc;
+      oppReady = this.characters.updateOpponent(state, decalDesk, this.worldToScreen, cursorDecal, this.animClock, safeDt, headRDecal, 9 * this.decalPpc);
+      if (oppReady) this.characters.drawOpponentParts(dctx, 'arms', this.animClock);
+    }
+    dctx.restore();
+    w3.markDecalDirty();
+    this.centerX = saved.cx;
+    this.centerY = saved.cy;
+    this.pxPerCm = saved.ppc;
+    this.boardRotRad = saved.rot;
+    this.projector3D = true;
+
+    // ---- 相手キャラ板（上半身・顔）----
+    this.lastOpponentHead3D = null;
+    w3.setCharacterVisible(showPeople && oppReady);
+    if (showPeople && oppReady) {
+      const cctx = w3.characterCtx;
+      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.clearRect(0, 0, this.charTexW, this.charTexH);
+      const edgeY = this.charTexH - 2;
+      const fake = {
+        corners: [
+          { x: -2000, y: edgeY + 400 },
+          { x: this.charTexW + 2000, y: edgeY + 400 },
+          { x: this.charTexW + 2000, y: edgeY },
+          { x: -2000, y: edgeY }
+        ],
+        pxPerCm: 1,
+        center: { x: this.charTexW / 2, y: edgeY + 200 }
+      };
+      const head = this.characters.drawOpponentParts(cctx, 'body', this.animClock, { desk: fake, headR: 58 });
+      w3.markCharacterDirty();
+      if (head) {
+        const c = w3.characterToScreen(head.headCenter.x, head.headCenter.y);
+        const e = w3.characterToScreen(head.headCenter.x + head.headRadius, head.headCenter.y);
+        this.lastOpponentHead3D = { headCenter: c, headRadius: Math.hypot(e.x - c.x, e.y - c.y) };
+      }
+    }
+
+    // ---- 定規・障害物 ----
+    w3.syncRulers(rulers, this.paintRulerTexture, {
+      impact: 0,
+      slowMo: state.slowMo,
+      dt: safeDt,
+      floating: this.zeroGFloating
+    });
+    w3.syncObstacles(state.obstacles);
+
+    // 衝突の強さで色収差を一瞬だけ
+    let impact = 0;
+    for (const ef of state.effects) {
+      if (ef.kind === 'hit_spark' && ef.id > this.lastImpactSeen) {
+        impact = Math.max(impact, Math.min(1, (Math.hypot(ef.vx, ef.vy) - 10) / 16));
+        this.lastImpactSeen = ef.id;
+      }
+    }
+    w3.render({ impact: impact * 0.8 + (state.zeroG.shockwaveProgress >= 0 && state.zeroG.shockwaveProgress < 0.1 ? 1 : 0), slowMo: state.slowMo, dt: safeDt, floating: this.zeroGFloating });
+  }
+
+  /** 【2.5D】定規の上面テクスチャを既存の 2D 描画で焼く（影・厚み・ツヤは 3D 側で表現） */
+  private readonly paintRulerTexture = (ruler: RulerRenderState, flipped: boolean, ppc: number): RulerTexture => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of ruler.spec.localPolygon) {
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+    }
+    const m = 0.15;
+    minX -= m;
+    minY -= m;
+    maxX += m;
+    maxY += m;
+    const w = maxX - minX;
+    const h = maxY - minY;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(4, Math.ceil(w * ppc));
+    canvas.height = Math.max(4, Math.ceil(h * ppc));
+    const ctx = canvas.getContext('2d')!;
+    const saved = { cx: this.centerX, cy: this.centerY, ppc: this.pxPerCm, rot: this.boardRotRad, proj: this.projector3D, fl: this.zeroGFloating };
+    this.projector3D = false;
+    this.pxPerCm = ppc;
+    this.boardRotRad = 0;
+    this.zeroGFloating = false;
+    this.centerX = -minX * ppc;
+    this.centerY = maxY * ppc;
+    this.paintingTexture = true;
+    try {
+      this.drawRuler25D(ctx, {
+        ...ruler,
+        position3D: { x: 0, y: 0, z: ruler.spec.thickness * 0.5 },
+        rotation3D: { yaw: 0, pitch: 0, roll: 0, isFlipped: flipped },
+        bendState: { ...ruler.bendState, bendRatio: 0 },
+        fallAnimProgress: 0,
+        speed: 0,
+        isControlled: false,
+        packetContactSummary: { ...ruler.packetContactSummary, staticRatio: 0 }
+      });
+    } finally {
+      this.paintingTexture = false;
+      this.centerX = saved.cx;
+      this.centerY = saved.cy;
+      this.pxPerCm = saved.ppc;
+      this.boardRotRad = saved.rot;
+      this.projector3D = saved.proj;
+      this.zeroGFloating = saved.fl;
+    }
+    return { canvas, minX, minY, w, h };
+  };
+
   private computeDeskScreenFrame(stage: StageConfig): DeskScreenFrame {
     const hw = stage.deskWidth * 0.5;
     const hh = stage.deskHeight * 0.5;
@@ -496,6 +739,9 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   private rulerScreenPos(r: RulerRenderState): Vec2 {
+    if (this.projector3D && this.world3d) {
+      return this.world3d.project(r.position3D.x, r.position3D.y, r.position3D.z + r.spec.thickness * 0.5);
+    }
     const scr = this.worldToScreen(r.position3D.x, r.position3D.y);
     return { x: scr.x, y: scr.y + this.floatBob(r) };
   }
@@ -726,18 +972,24 @@ export class Renderer implements ViewportCoordinateMapper {
    * シリーズ統一「深緑の黒板スレート (#1B2A24)」バックドロップ（黒板消し跡＆微細方眼チョークライン）
    */
   private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, _stage: StageConfig): void {
+    this.ensureBackdrop();
+    if (this.backdropCanvas) ctx.drawImage(this.backdropCanvas, 0, 0, this.viewportW, this.viewportH);
+  }
+
+  private ensureBackdrop(): void {
     // 黒板スレートは解像度ごとに1回だけ焼き込み、毎フレームは drawImage のみ
     const bakeScale = Math.min(2, this.dpr * this.uiScale);
-    const key = `${Math.round(this.viewportW)}x${Math.round(this.viewportH)}@${bakeScale.toFixed(2)}`;
+    const illust = bakeScale > 0 && svgGeneration() > 0 ? 'i' : 'c';
+    const key = `${Math.round(this.viewportW)}x${Math.round(this.viewportH)}@${bakeScale.toFixed(2)}${illust}${svgGeneration()}`;
     if (!this.backdropCanvas || this.backdropKey !== key) {
-      this.backdropCanvas = bakeChalkboardBackdrop(this.viewportW, this.viewportH, bakeScale, 7, {
+      // 教室イラスト（SVG）が焼けていればそれを、まだならチョーク黒板を使う
+      this.backdropCanvas = bakeClassroomBackdrop(this.viewportW, this.viewportH, bakeScale) ?? bakeChalkboardBackdrop(this.viewportW, this.viewportH, bakeScale, 7, {
         center: '#22352D',
         base: SERIES_COLORS.bgPrimary,
         edge: '#111B17'
       });
       this.backdropKey = key;
     }
-    ctx.drawImage(this.backdropCanvas, 0, 0, this.viewportW, this.viewportH);
   }
 
   private drawDeskBody(ctx: CanvasRenderingContext2D, stage: StageConfig): void {
@@ -1050,7 +1302,7 @@ export class Renderer implements ViewportCoordinateMapper {
 
     // 【V3.0】王冠つき巨大MONO消しゴム（VIP）
     if (spec.isKingEraser) {
-      drawKingEraserBody(ctx, ruler, this.pxPerCm, this.animClock, shadowDist);
+      drawKingEraserBody(ctx, ruler, this.pxPerCm, this.animClock, this.paintingTexture ? 0 : shadowDist);
       ctx.restore();
       return;
     }
@@ -1062,7 +1314,7 @@ export class Renderer implements ViewportCoordinateMapper {
       return;
     }
 
-    if (fallAnimProgress < 0.85) {
+    if (fallAnimProgress < 0.85 && !this.paintingTexture) {
       ctx.save();
       ctx.translate(shadowDist * 0.65, shadowDist);
       ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
@@ -1072,7 +1324,7 @@ export class Renderer implements ViewportCoordinateMapper {
     }
 
     // 【質感】画面下方向に見える定規の側面（厚み）
-    if (fallAnimProgress < 0.6) {
+    if (fallAnimProgress < 0.6 && !this.paintingTexture) {
       const rot = -rotation3D.yaw - this.boardRotRad + fallAnimProgress * 0.85;
       const sx = perspScale * Math.max(0.55, Math.cos(rotation3D.pitch * 0.8));
       const sy = perspScale * Math.max(0.55, Math.cos(rotation3D.roll * 0.8));
@@ -1180,7 +1432,7 @@ export class Renderer implements ViewportCoordinateMapper {
     }
 
     // 【質感】ツヤ：斜めの鏡面ハイライト帯（駒の向きで位置がずれてキラッと光る）
-    {
+    if (!this.paintingTexture) {
       const glint = Math.sin(rotation3D.yaw * 1.7 + this.boardRotRad) * 0.22;
       const boost = Math.min(0.18, ruler.speed * 0.01);
       const gg = ctx.createLinearGradient(-halfW, -halfH * 3, halfW, halfH * 3);
@@ -1250,7 +1502,7 @@ export class Renderer implements ViewportCoordinateMapper {
       }
     };
 
-    if (fallAnimProgress < 0.85) {
+    if (fallAnimProgress < 0.85 && !this.paintingTexture) {
       ctx.save();
       ctx.translate(shadowDist * 0.6, shadowDist);
       ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';

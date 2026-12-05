@@ -18,7 +18,8 @@ export class GifExporter {
   public captureFrameIfDue(
     sourceCanvas: HTMLCanvasElement,
     dtSec: number,
-    watermarkText = 'RULER FLICK [01/06]'
+    watermarkText = 'RULER FLICK [01/06]',
+    underlayCanvas: HTMLCanvasElement | null = null
   ): void {
     this.sampleAccumSec += dtSec;
     if (this.sampleAccumSec < 0.10) return;
@@ -36,6 +37,8 @@ export class GifExporter {
 
     try {
       const sctx = this.scratchCtx;
+      // 2.5D 表示時は 3D ワールド（下）→ HUD（上）の順に重ねて記録
+      if (underlayCanvas) sctx.drawImage(underlayCanvas, 0, 0, this.captureW, this.captureH);
       sctx.drawImage(sourceCanvas, 0, 0, this.captureW, this.captureH);
 
       // シリーズ統一 黒板スレート外枠 ＆ チョーク透かし刻印

@@ -104,6 +104,27 @@ function bootstrap(): void {
   }
   handleResize();
 
+  // 【2.5D】Three.js ワールドを遅延読み込み（?gfx=2d で従来の 2D 表示、?gfx=low で軽量モード）。
+  // WebGL が使えない環境や読み込み失敗時は 2D 表示のまま動き続ける。
+  const worldCanvas = document.getElementById('world-canvas') as HTMLCanvasElement | null;
+  const gfxParam = new URLSearchParams(window.location?.search ?? '').get('gfx');
+  if (worldCanvas && gfxParam !== '2d') {
+    void import('./render/three/World3D')
+      .then(({ World3D, DECAL_PPC, CHAR_TEX_W, CHAR_TEX_H }) => {
+        if (!World3D.isSupported()) return;
+        const quality = gfxParam === 'low' ? 'low' : 'high';
+        const world = new World3D(worldCanvas, quality);
+        renderer.attachWorld3D(world, DECAL_PPC, CHAR_TEX_W, CHAR_TEX_H);
+        handleResize();
+      })
+      .catch((err) => {
+        console.warn('[RulerFlick] 3D 表示を初期化できなかったため 2D 表示で続行します', err);
+        worldCanvas.style.display = 'none';
+      });
+  } else if (worldCanvas) {
+    worldCanvas.style.display = 'none';
+  }
+
   let prevTime = performance.now();
   let renderErrorLogged = false;
   const loop = (now: number): void => {
@@ -128,7 +149,7 @@ function bootstrap(): void {
 
     // バトル中のベストショットをリングバッファへ軽量サンプリング記録
     if (uiState.route === 'BATTLE' && uiState.activeModal === 'NONE' && uiState.turnPhase === 'SIMULATING') {
-      gifExporter.captureFrameIfDue(canvas, dt);
+      gifExporter.captureFrameIfDue(canvas, dt, undefined, renderer.world?.canvas ?? null);
     }
 
     requestAnimationFrame(loop);
