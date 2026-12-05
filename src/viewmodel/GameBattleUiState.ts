@@ -52,6 +52,9 @@ export interface RulerRenderState {
     /** 【V3.2】物理の姿勢クォータニオン（物理座標系 z-up）。あれば描画はこれを正とする */
     readonly quat?: Quat4;
   };
+  /** 【V3.2.1】物理の速度・角速度（物理座標系）。机から落ちた後の飛び方を物理どおりに描くため */
+  readonly velocity3D?: Vec3;
+  readonly angularVelocity3D?: Vec3;
   /** 【V3.2】机の縁でのシーソー揺れ（描画のみ） */
   readonly teeter?: TeeterPose | null;
   readonly bendState: {

@@ -283,7 +283,8 @@ export class PhysicsWorld {
     const hopScale = modifiers.hopZScale ?? 1.0;
 
     const whipBonus = 1.0 + (1.15 - Math.min(1.15, spec.stiffness)) * 0.42;
-    const baseSpeed = (28.0 + clampedPower * 92.0) * whipBonus * powerScale;
+    // 【V3.2.1】弾く力を少し弱めに（最弱で約 -7%、最強で約 -15%）
+    const baseSpeed = (26.0 + clampedPower * 78.0) * whipBonus * powerScale;
     const impulseMag = baseSpeed * spec.mass;
     const verticalHop = (2.8 + clampedPower * 8.5 * spec.maxBendVisual * 3.2) * spec.mass * hopScale;
 

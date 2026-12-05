@@ -2321,6 +2321,8 @@ export class GameBattleViewModel {
             quat: { x: r.body.quaternion.x, y: r.body.quaternion.y, z: r.body.quaternion.z, w: r.body.quaternion.w }
           },
           teeter: this.deskFeel.teeterOf(r.id),
+          velocity3D: { x: r.body.velocity.x, y: r.body.velocity.y, z: r.body.velocity.z },
+          angularVelocity3D: { x: r.body.angularVelocity.x, y: r.body.angularVelocity.y, z: r.body.angularVelocity.z },
           bendState: { anchorLocal, bendDirLocal, bendRatio },
           packetContactSummary: {
             airRatio: r.packetSummary.airRatio,
