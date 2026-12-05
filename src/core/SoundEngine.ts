@@ -7,6 +7,8 @@ import type { DeskTheme } from '../data/StageData';
  * ・物理効果音 8種 + UI効果音 + 静電気バチッと放電音
  * ・シュールな放課後の教室プロシージャル環境音 (蛍光灯ハム・秒針・窓風・遠い校庭残響)
  */
+type ModalMaterial = 'plastic' | 'wood' | 'rubber' | 'floor' | 'bottle' | 'pencil';
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -287,7 +289,7 @@ export class SoundEngine {
   // ───────────────────────────────────────────────────────────────
 
   /** 材質ごとの共鳴モード [周波数Hz, 減衰秒, 相対ゲイン] */
-  private static readonly MATERIAL_MODES: Record<'plastic' | 'wood' | 'rubber' | 'floor', ReadonlyArray<readonly [number, number, number]>> = {
+  private static readonly MATERIAL_MODES: Record<ModalMaterial, ReadonlyArray<readonly [number, number, number]>> = {
     // アクリル/プラ定規：硬く短い中高域の鳴り
     plastic: [
       [1480, 0.045, 1.0],
@@ -306,6 +308,17 @@ export class SoundEngine {
       [210, 0.05, 1.0],
       [380, 0.03, 0.4]
     ],
+    // PETボトル（水入り）：薄い樹脂の胴鳴り＋水の重さで低めの「コン」
+    bottle: [
+      [520, 0.09, 1.0],
+      [890, 0.06, 0.5],
+      [1630, 0.035, 0.28]
+    ],
+    // 鉛筆（六角の木軸）：軽く乾いた「コッ」
+    pencil: [
+      [1150, 0.03, 1.0],
+      [2050, 0.02, 0.45]
+    ],
     // 教室の床（リノリウム）：重く鈍い
     floor: [
       [92, 0.2, 1.0],
@@ -315,7 +328,7 @@ export class SoundEngine {
   };
 
   private playModalImpact(
-    material: 'plastic' | 'wood' | 'rubber' | 'floor',
+    material: ModalMaterial,
     gain: number,
     startOffsetSec = 0,
     detuneSpread = 0.06
@@ -411,6 +424,30 @@ export class SoundEngine {
     this.playNoiseTransient(700, 0.8, 0.1 + imp * 0.25, 0.03, 0, 'lowpass');
     this.playModalImpact('rubber', 0.45 + imp * 0.6);
     this.playModalImpact('wood', imp * 0.7, 0.006);
+  }
+
+  /** 水入りPETボトルに当たった：ポコッ/コンと胴が鳴る */
+  public playBottleKnock(impact: number): void {
+    const imp = Math.max(0.08, Math.min(1.0, impact));
+    this.playNoiseTransient(1400, 1.6, 0.06 + imp * 0.18, 0.02);
+    this.playModalImpact('bottle', 0.4 + imp * 0.7, 0, 0.03);
+    this.playModalImpact('wood', imp * 0.45, 0.004);
+  }
+
+  /** 鉛筆に当たった：木軸の乾いたコッ */
+  public playPencilTock(impact: number): void {
+    const imp = Math.max(0.08, Math.min(1.0, impact));
+    this.playNoiseTransient(4200, 2.2, 0.05 + imp * 0.2, 0.01);
+    this.playModalImpact('pencil', 0.35 + imp * 0.6);
+  }
+
+  /** 机の縁で定規がシーソーして天板を叩く：小さなカタッ */
+  public playTeeterTap(amp: number): void {
+    const a = Math.max(0, Math.min(1, amp));
+    if (a < 0.03) return;
+    this.playNoiseTransient(2600, 1.8, 0.02 + a * 0.1, 0.008);
+    this.playModalImpact('plastic', 0.08 + a * 0.35, 0, 0.04);
+    this.playModalImpact('wood', a * 0.25, 0.002);
   }
 
   public updateSlide(speed: number, airRatio: number): void {

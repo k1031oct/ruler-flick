@@ -18,6 +18,7 @@ import { ResearchOverlay } from './ResearchOverlay';
 import { CharacterDirector } from './CharacterDirector';
 import type { RulerTexture, World3D } from './three/World3D';
 import { ParticleField } from './fx/ParticleFx';
+import { DeskWearLayer } from './fx/DeskWearLayer';
 import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
 import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
 import { bakeClassroomBackdrop } from './illust/ClassroomBackdrop';
@@ -93,6 +94,7 @@ export class Renderer implements ViewportCoordinateMapper {
   private charTexH = 240;
   private lastOpponentHead3D: { headCenter: Vec2; headRadius: number } | null = null;
   private lastImpactSeen = -1;
+  private readonly deskWear = new DeskWearLayer();
 
   private uiHitRegions: UiHitRegion[] = [];
   private hasActiveModal = false;
@@ -607,6 +609,7 @@ export class Renderer implements ViewportCoordinateMapper {
     dctx.clearRect(0, 0, W, H);
     dctx.save();
     this.clipToDeskBounds(dctx, state.stageConfig);
+    if (state.deskWear) this.deskWear.draw(dctx, W, H, state.deskWear, state.stageConfig.theme, this.worldToScreen, this.pxPerCm);
     this.drawSpecialPadsAndZones(dctx, state);
     this.drawDynamicCondensationLayer(dctx, state.packetGrid);
     this.drawSunbeamThermalLayer(dctx, state.stageConfig);

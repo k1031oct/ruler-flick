@@ -28,6 +28,7 @@ import type { StageConfig } from '../data/StageData';
 import type { UiActionPayload } from '../input/SnapController';
 import { SetupPhaseManager, type DraftPlacement } from '../modes/SetupPhaseManager';
 import { VersusManager, type VersusSubMode } from '../modes/VersusManager';
+import { DeskFeelTracker } from './DeskFeelTracker';
 import { P2PConnector, type P2PWireMessage } from '../network/P2PConnector';
 import type { GifExporter } from '../render/GifExporter';
 import type { PlayerProgressRepository } from '../repository/PlayerProgressRepository';
@@ -142,6 +143,8 @@ export class GameBattleViewModel {
 
   private showAllCallouts = false;
   private fallProgressMap = new Map<string, number>();
+  /** 【V3.2】縁グラつき・机の使用痕（描画と音だけ。物理へは書き戻さない） */
+  private readonly deskFeel = new DeskFeelTracker();
   private effects: MutableEffect[] = [];
   private nextEffectId = 1;
   private trailSpawnAccum = 0;
@@ -235,6 +238,8 @@ export class GameBattleViewModel {
 
     this.packetGrid = new SpatialPacketGrid(this.stageConfig);
     this.physicsWorld = new PhysicsWorld(this.stageConfig, this.packetGrid, 'COM');
+    this.deskFeel.bindStage(`home|${this.stageConfig.stageNumber}|${this.stageConfig.deskWidth}x${this.stageConfig.deskHeight}`);
+    this.deskFeel.resetBodies();
 
     const p1Loadout = this.progressRepo.getActiveLoadout();
     const p1Visual = this.rulerRepo.getVisualRuler(p1Loadout.rulerId, p1Loadout.skinId, 'P1');
@@ -397,6 +402,8 @@ export class GameBattleViewModel {
       thermalEnabled: this.activeRules.thermalEnabled
     });
     this.physicsWorld = new PhysicsWorld(effectiveStage, this.packetGrid, this.activeRules.fallCriterion);
+    this.deskFeel.bindStage(`battle|${this.matchSeed}|${effectiveStage.stageNumber}|${effectiveStage.deskWidth}x${effectiveStage.deskHeight}`);
+    this.deskFeel.resetBodies();
 
     const p1Vis = this.rulerRepo.getVisualRuler(p1Loadout.rulerId, p1Loadout.skinId, 'P1');
     const p2Vis = this.rulerRepo.getVisualRuler(p2Loadout.rulerId, p2Loadout.skinId, 'P2');
@@ -1418,6 +1425,8 @@ export class GameBattleViewModel {
 
   public update(dtSec: number): GameBattleUiState {
     let dt = Math.min(0.05, Math.max(0.001, dtSec));
+    this.deskFeel.tick(dt);
+    for (const tap of this.deskFeel.takeTaps()) this.soundEngine.playTeeterTap(tap);
     this.shakePhase += dt * 48.0;
     this.shakeIntensity *= Math.exp(-10.0 * dt);
     this.lastPointDelta.ageSec += dt;
@@ -1845,6 +1854,7 @@ export class GameBattleViewModel {
       this.simAccumSec -= FIXED_DT;
       steps++;
       const events = this.physicsWorld.stepFixed();
+      this.deskFeel.onPhysicsStep(this.physicsWorld, events, this.stageConfig.deskWidth, this.stageConfig.deskHeight);
       this.handlePhysicsStepEvents(events);
       if (recordResearch) {
         this.recordCurrentResearchFrame();
@@ -1884,6 +1894,23 @@ export class GameBattleViewModel {
     });
   }
 
+  /** 【V3.2】衝突点のすぐそばにある障害物の種類（材質別の衝突音用） */
+  private obstacleKindNear(x: number, y: number): string | null {
+    let best: string | null = null;
+    let bestD = Infinity;
+    for (const o of this.physicsWorld.obstacles) {
+      if (!o.body || o.body.position.z < -1) continue;
+      const s = o.spec;
+      const reach = (s.radius ?? Math.max(s.sizeX ?? 4, s.sizeY ?? 2) * 0.5) + 2.2;
+      const d = Math.hypot(o.body.position.x - x, o.body.position.y - y);
+      if (d < reach && d < bestD) {
+        bestD = d;
+        best = o.kind;
+      }
+    }
+    return best;
+  }
+
   private handlePhysicsStepEvents(events: ReturnType<PhysicsWorld['stepFixed']>): void {
     for (const bb of events.barrierBounces) {
       this.soundEngine.playBarrierBounce(bb.intensity);
@@ -1896,7 +1923,10 @@ export class GameBattleViewModel {
       const nearKing = this.physicsWorld.rulers.some(
         (r) => r.isKing && !r.isFallen && Math.hypot(r.body.position.x - imp.position.x, r.body.position.y - imp.position.y) < 5.5
       );
-      if (nearKing) this.soundEngine.playRubberThud(imp.intensity);
+      const hitKind = nearKing ? 'mono_eraser' : this.obstacleKindNear(imp.position.x, imp.position.y);
+      if (hitKind === 'mono_eraser') this.soundEngine.playRubberThud(imp.intensity);
+      else if (hitKind === 'water_bottle' || hitKind === 'water_dropper') this.soundEngine.playBottleKnock(imp.intensity);
+      else if (hitKind === 'rolling_pencil') this.soundEngine.playPencilTock(imp.intensity);
       else this.soundEngine.playHit(imp.intensity);
       this.shakeIntensity = Math.max(this.shakeIntensity, imp.intensity * 0.85);
       if (imp.triggerHitStop) this.hitStopRemainingMs = 40;
@@ -2286,7 +2316,11 @@ export class GameBattleViewModel {
           owner: r.owner,
           spec: r.spec as VisualRuler,
           position3D: { x: r.body.position.x, y: r.body.position.y, z: r.body.position.z },
-          rotation3D: rot,
+          rotation3D: {
+            ...rot,
+            quat: { x: r.body.quaternion.x, y: r.body.quaternion.y, z: r.body.quaternion.z, w: r.body.quaternion.w }
+          },
+          teeter: this.deskFeel.teeterOf(r.id),
           bendState: { anchorLocal, bendDirLocal, bendRatio },
           packetContactSummary: {
             airRatio: r.packetSummary.airRatio,
@@ -2313,7 +2347,8 @@ export class GameBattleViewModel {
           kind: o.kind,
           spec: o.spec,
           position3D: { x: o.body.position.x, y: o.body.position.y, z: o.body.position.z },
-          yaw: extractEulerAndFlip(o.body.quaternion).yaw
+          yaw: extractEulerAndFlip(o.body.quaternion).yaw,
+          quat: { x: o.body.quaternion.x, y: o.body.quaternion.y, z: o.body.quaternion.z, w: o.body.quaternion.w }
         };
       }
       return {
@@ -2497,6 +2532,7 @@ export class GameBattleViewModel {
         lifeRatio: d.life / d.maxLife,
         kind: d.kind
       })),
+      deskWear: this.deskFeel.wearState,
       liveSpeech: this.liveSpeech ? { ...this.liveSpeech } : null,
       modeWizard: { ...this.modeWizard },
       showMiniGuide: this.route === 'HOME' && !this.miniGuideDismissed && profile.clearedStages.length === 0
