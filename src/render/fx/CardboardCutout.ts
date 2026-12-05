@@ -7,7 +7,7 @@ import { seededRandom } from './SeededNoise';
  *   2) 印刷シールの白フチ
  *   3) 絵そのもの（紙の粒子感つき）
  *  の順に重ねる。厚み（下にずらしたクラフトの側面）や、定規が貫通した穴・刺さった切れ目も開けられる。
- *  輪郭の膨張は「絵を周囲 12 方向にずらして重ね塗り」で行うので、毎フレーム呼んでも軽い。
+ *  輪郭の膨張は縮小キャンバス上で「絵を周囲 8 方向にずらして重ね塗り」するので、毎フレーム呼んでも軽い。
  */
 
 export const KRAFT = {
@@ -38,16 +38,17 @@ export interface CardboardStyle {
   readonly thickness: number;
 }
 
-const DIRS = Array.from({ length: 12 }, (_, i) => {
-  const a = (i / 12) * Math.PI * 2;
+const DIRS8 = Array.from({ length: 8 }, (_, i) => {
+  const a = (i / 8) * Math.PI * 2;
   return [Math.cos(a), Math.sin(a)] as const;
 });
 
-function ensure(c: HTMLCanvasElement | null, w: number, h: number): HTMLCanvasElement {
+/** 作業用キャンバス：必要な大きさまで広げるだけで縮めない（毎フレームの再確保を避ける） */
+export function ensureAtLeast(c: HTMLCanvasElement | null, w: number, h: number): HTMLCanvasElement {
   const cv = c ?? document.createElement('canvas');
-  if (cv.width !== w || cv.height !== h) {
-    cv.width = w;
-    cv.height = h;
+  if (cv.width < w || cv.height < h) {
+    cv.width = Math.max(cv.width, Math.ceil(w));
+    cv.height = Math.max(cv.height, Math.ceil(h));
   }
   return cv;
 }
@@ -68,69 +69,79 @@ function jaggedPath(ctx: CanvasRenderingContext2D, x: number, y: number, r: numb
 }
 
 export class CardboardCompositor {
-  private tmp: HTMLCanvasElement | null = null;
-  private grain: HTMLCanvasElement | null = null;
+  private small: HTMLCanvasElement | null = null;
+  private edgeSil: HTMLCanvasElement | null = null;
+  private paperSil: HTMLCanvasElement | null = null;
 
-  /** src の輪郭を radius だけ膨らませ、color 一色で塗ったシルエットを tmp に作る */
-  private silhouette(src: HTMLCanvasElement, radius: number, color: string): HTMLCanvasElement {
-    const t = (this.tmp = ensure(this.tmp, src.width, src.height));
-    const c = t.getContext('2d')!;
+  /**
+   * 輪郭の膨張は縮小キャンバス（silScale 倍）で行い、拡大して重ねる。
+   * 合成の重さは「全画面の重ね描き 5 回＋縮小キャンバス上の 16 回」程度に抑えてある。
+   */
+  public constructor(private readonly silScale = 0.5) {}
+
+  private dilate(target: HTMLCanvasElement, src: HTMLCanvasElement, sw: number, sh: number, radius: number, color: string): void {
+    const c = target.getContext('2d')!;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.globalCompositeOperation = 'source-over';
-    c.clearRect(0, 0, t.width, t.height);
-    c.drawImage(src, 0, 0);
-    if (radius > 0) {
-      for (const [dx, dy] of DIRS) c.drawImage(src, dx * radius, dy * radius);
-      for (const [dx, dy] of DIRS) c.drawImage(src, dx * radius * 0.5, dy * radius * 0.5);
+    c.clearRect(0, 0, sw + 2, sh + 2);
+    c.save();
+    c.beginPath();
+    c.rect(0, 0, sw, sh);
+    c.clip();
+    c.drawImage(src, 0, 0, sw, sh, 0, 0, sw, sh);
+    if (radius > 0.5) {
+      for (const [dx, dy] of DIRS8) c.drawImage(src, 0, 0, sw, sh, dx * radius, dy * radius, sw, sh);
+      for (const [dx, dy] of DIRS8) c.drawImage(src, 0, 0, sw, sh, dx * radius * 0.55, dy * radius * 0.55, sw, sh);
     }
     c.globalCompositeOperation = 'source-in';
     c.fillStyle = color;
-    c.fillRect(0, 0, t.width, t.height);
+    c.fillRect(0, 0, sw, sh);
+    c.restore();
     c.globalCompositeOperation = 'source-over';
-    return t;
-  }
-
-  private paperGrain(): HTMLCanvasElement {
-    if (this.grain) return this.grain;
-    const g = ensure(null, 128, 128);
-    const c = g.getContext('2d')!;
-    const rnd = seededRandom(77);
-    for (let i = 0; i < 900; i++) {
-      const v = rnd() < 0.5 ? 0 : 255;
-      c.fillStyle = `rgba(${v},${v},${v},${0.015 + rnd() * 0.02})`;
-      c.fillRect(rnd() * 128, rnd() * 128, 1 + rnd() * 1.5, 1 + rnd() * 1.5);
-    }
-    this.grain = g;
-    return g;
   }
 
   /**
    * art（透明背景の絵）を段ボール切り抜きとして dst に描く。dst はクリアしてから呼ぶこと。
    */
-  public compose(dst: CanvasRenderingContext2D, art: HTMLCanvasElement, style: CardboardStyle, holes: ReadonlyArray<CardboardHole> = []): void {
-    const outer = style.margin + style.rim;
+  /**
+   * @param w,h  art の左上から使う範囲（省略時は art 全体）。作業キャンバスを使い回すときに指定する
+   */
+  public compose(
+    dst: CanvasRenderingContext2D,
+    art: HTMLCanvasElement,
+    style: CardboardStyle,
+    holes: ReadonlyArray<CardboardHole> = [],
+    w: number = art.width,
+    h: number = art.height
+  ): void {
+    const k = this.silScale;
+    const W = Math.min(w, art.width);
+    const H = Math.min(h, art.height);
+    const sw = Math.max(1, Math.round(W * k));
+    const sh = Math.max(1, Math.round(H * k));
+    const small = (this.small = ensureAtLeast(this.small, sw + 2, sh + 2));
+    const edge = (this.edgeSil = ensureAtLeast(this.edgeSil, sw + 2, sh + 2));
+    const paper = (this.paperSil = ensureAtLeast(this.paperSil, sw + 2, sh + 2));
+    const sc = small.getContext('2d')!;
+    sc.setTransform(1, 0, 0, 1, 0, 0);
+    sc.clearRect(0, 0, sw + 2, sh + 2);
+    sc.drawImage(art, 0, 0, W, H, 0, 0, sw, sh);
+    this.dilate(edge, small, sw, sh, (style.margin + style.rim) * k, KRAFT.edge);
+    this.dilate(paper, small, sw, sh, style.margin * k, KRAFT.paper);
+
     dst.save();
     dst.setTransform(1, 0, 0, 1, 0, 0);
-    // 側面（厚み）：切り口色のシルエットを下へずらして積む
+    dst.imageSmoothingEnabled = true;
     if (style.thickness > 0) {
-      const side = this.silhouette(art, outer, KRAFT.side);
-      const steps = Math.max(1, Math.round(style.thickness));
-      for (let i = steps; i >= 1; i--) dst.drawImage(side, 0, i);
+      // 側面（厚み）：切り口のシルエットを下へずらし、暗く重ねる
+      dst.globalAlpha = 0.85;
+      dst.drawImage(edge, 0, 0, sw, sh, 0, style.thickness, W, H);
+      dst.drawImage(edge, 0, 0, sw, sh, 0, style.thickness * 0.5, W, H);
+      dst.globalAlpha = 1;
     }
-    // 切り口（段ボールの茶色）
-    dst.drawImage(this.silhouette(art, outer, KRAFT.edge), 0, 0);
-    // 白フチ
-    dst.drawImage(this.silhouette(art, style.margin, KRAFT.paper), 0, 0);
-    // 絵
-    dst.drawImage(art, 0, 0);
-    // 印刷紙の粒子（絵と白フチの上だけ）
-    dst.globalCompositeOperation = 'source-atop';
-    const pat = dst.createPattern(this.paperGrain(), 'repeat');
-    if (pat) {
-      dst.fillStyle = pat;
-      dst.fillRect(0, 0, art.width, art.height);
-    }
-    dst.globalCompositeOperation = 'source-over';
+    dst.drawImage(edge, 0, 0, sw, sh, 0, 0, W, H);
+    dst.drawImage(paper, 0, 0, sw, sh, 0, 0, W, H);
+    dst.drawImage(art, 0, 0, W, H, 0, 0, W, H);
     dst.restore();
     for (const h of holes) this.punch(dst, h);
   }

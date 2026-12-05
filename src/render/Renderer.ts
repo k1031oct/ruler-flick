@@ -21,7 +21,7 @@ import { ParticleField } from './fx/ParticleFx';
 import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
 import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
 import { bakeClassroomBackdrop } from './illust/ClassroomBackdrop';
-import { CardboardCompositor, type CardboardStyle } from './fx/CardboardCutout';
+import { CardboardCompositor, ensureAtLeast, type CardboardStyle } from './fx/CardboardCutout';
 import { svgGeneration } from './illust/SvgRaster';
 import {
   drawDustMotes,
@@ -331,11 +331,12 @@ export class Renderer implements ViewportCoordinateMapper {
     // 4.5 【V3.0】ソロ対戦相手の見下ろし映り込み
     if (showPeople && state.opponentNpc) {
       this.characters.tick(state, safeDt);
-      const vw = this.viewportW;
-      const vh = this.viewportH;
-      this.withCardboard(ctx, { x: 0, y: 0, w: vw, h: vh }, 1, { margin: 4, rim: 2.5, thickness: 4 }, (l) => {
-        opponentHead = this.characters.drawOpponent(l, state, deskFrame, this.worldToScreen, cursorScreen, this.animClock, safeDt);
-      });
+      const rect = Renderer.clipRect(this.characters.opponentBounds('all'), this.viewportW, this.viewportH);
+      if (rect) {
+        this.withCardboard(ctx, rect, this.cardboardScale, { margin: 4, rim: 2.5, thickness: 4 }, (l) => {
+          opponentHead = this.characters.drawOpponent(l, state, deskFrame, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+        });
+      }
     }
 
     // 5. エフェクト背面（エアトレイル・負圧リング・コンパス引っ掻き傷・粉煙）
@@ -384,9 +385,16 @@ export class Renderer implements ViewportCoordinateMapper {
 
     // 7.5 【V3.0】手前のプレイヤーの手元・袖 ＆ 対戦相手のライブ発言
     if (showPeople) {
-      this.withCardboard(ctx, { x: 0, y: 0, w: this.viewportW, h: this.viewportH }, 1, { margin: 4, rim: 2.5, thickness: 5 }, (l) => {
-        this.characters.drawPlayer(l, state, deskFrame, this.viewportH, this.worldToScreen, cursorScreen, this.animClock, safeDt);
-      });
+      // 手の位置を更新してから、左右の腕をそれぞれ小さな範囲で段ボール化する
+      this.characters.drawPlayer(null, state, deskFrame, this.viewportH, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+      for (const i of [0, 1] as const) {
+        const rect = Renderer.clipRect(this.characters.playerArmBounds(i), this.viewportW, this.viewportH);
+        if (rect) {
+          this.withCardboard(ctx, rect, this.cardboardScale, { margin: 4, rim: 2.5, thickness: 5 }, (l) => {
+            this.characters.drawPlayerArm(l, i, this.animClock);
+          });
+        }
+      }
     }
     // 7.8 決着スローモーション（周辺減光＋集中線＋映画帯）
     if (state.slowMo > 0.01) {
@@ -620,9 +628,12 @@ export class Renderer implements ViewportCoordinateMapper {
       const headRDecal = 58 * 0.15 * this.decalPpc;
       oppReady = this.characters.updateOpponent(state, decalDesk, this.worldToScreen, cursorDecal, this.animClock, safeDt, headRDecal, 9 * this.decalPpc);
       if (oppReady) {
-        this.withCardboard(dctx, { x: 0, y: 0, w: W, h: H }, 1, { margin: 3.5, rim: 2.5, thickness: 4 }, (l) => {
-          this.characters.drawOpponentParts(l, 'arms', this.animClock);
-        });
+        const rect = Renderer.clipRect(this.characters.opponentBounds('arms'), W, H);
+        if (rect) {
+          this.withCardboard(dctx, rect, 1, { margin: 3.5, rim: 2.5, thickness: 4 }, (l) => {
+            this.characters.drawOpponentParts(l, 'arms', this.animClock);
+          });
+        }
       }
     }
     dctx.restore();
@@ -993,7 +1004,28 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   private readonly cardboard = new CardboardCompositor();
+
+  /** 矩形を [0,0,w,h] に収めて整数化する（空なら null） */
+  private static clipRect(
+    r: { x: number; y: number; w: number; h: number } | null,
+    w: number,
+    h: number
+  ): { x: number; y: number; w: number; h: number } | null {
+    if (!r) return { x: 0, y: 0, w, h };
+    const x0 = Math.max(0, Math.floor(r.x));
+    const y0 = Math.max(0, Math.floor(r.y));
+    const x1 = Math.min(w, Math.ceil(r.x + r.w));
+    const y1 = Math.min(h, Math.ceil(r.y + r.h));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return null;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
   private cbLayer: HTMLCanvasElement | null = null;
+  /** 画面上の人物（手・2D の相手）を焼く解像度倍率。端末の画素密度に合わせ、上限 2 */
+  private get cardboardScale(): number {
+    return Math.max(1, Math.min(this.maxCardboardDpr, this.dpr * this.uiScale));
+  }
+  /** スマホでは 1 に下げる（main.ts から設定） */
+  public maxCardboardDpr = 2;
   private cbOut: HTMLCanvasElement | null = null;
 
   /**
@@ -1009,16 +1041,8 @@ export class Renderer implements ViewportCoordinateMapper {
   ): void {
     const w = Math.max(1, Math.round(rect.w * scale));
     const h = Math.max(1, Math.round(rect.h * scale));
-    const mk = (c: HTMLCanvasElement | null) => {
-      const cv = c ?? document.createElement('canvas');
-      if (cv.width !== w || cv.height !== h) {
-        cv.width = w;
-        cv.height = h;
-      }
-      return cv;
-    };
-    const layer = (this.cbLayer = mk(this.cbLayer));
-    const out = (this.cbOut = mk(this.cbOut));
+    const layer = (this.cbLayer = ensureAtLeast(this.cbLayer, w, h));
+    const out = (this.cbOut = ensureAtLeast(this.cbOut, w, h));
     const lctx = layer.getContext('2d');
     const octx = out.getContext('2d');
     // テスト用のモック canvas など、合成に必要な API が無い環境ではそのまま描く
@@ -1027,17 +1051,25 @@ export class Renderer implements ViewportCoordinateMapper {
       return;
     }
     lctx.setTransform(1, 0, 0, 1, 0, 0);
-    lctx.clearRect(0, 0, w, h);
+    lctx.clearRect(0, 0, w + 2, h + 2);
+    lctx.save();
+    lctx.beginPath();
+    lctx.rect(0, 0, w, h);
+    lctx.clip();
     lctx.setTransform(scale, 0, 0, scale, -rect.x * scale, -rect.y * scale);
     draw(lctx);
+    lctx.restore();
     octx.setTransform(1, 0, 0, 1, 0, 0);
-    octx.clearRect(0, 0, w, h);
-    this.cardboard.compose(octx, layer, {
-      margin: style.margin * scale,
-      rim: style.rim * scale,
-      thickness: style.thickness * scale
-    });
-    ctx.drawImage(out, rect.x, rect.y, rect.w, rect.h);
+    octx.clearRect(0, 0, w + 2, h + 2);
+    this.cardboard.compose(
+      octx,
+      layer,
+      { margin: style.margin * scale, rim: style.rim * scale, thickness: style.thickness * scale },
+      [],
+      w,
+      h
+    );
+    ctx.drawImage(out, 0, 0, w, h, rect.x, rect.y, rect.w, rect.h);
   }
 
   private ensureBackdrop(): void {

@@ -515,11 +515,13 @@ export function drawPlayerSleeves(
   ctx: CanvasRenderingContext2D,
   anchors: PlayerAnchors,
   pose: PersonPose,
-  clock: number
+  clock: number,
+  only?: 0 | 1
 ): void {
   const armW = anchors.armW;
   ctx.save();
   for (let i = 0; i < 2; i++) {
+    if (only !== undefined && i !== only) continue;
     const side = i === 0 ? -1 : 1;
     const breathe = Math.sin(clock * 1.1 + side) * 2;
     const hand = { x: pose.hands[i].x, y: pose.hands[i].y + breathe };

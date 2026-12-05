@@ -91,10 +91,25 @@ function bootstrap(): void {
     soundEngine.setPageHidden(document.hidden);
   });
 
+  // スマホ・タブレット（指で操作する小さめの画面）は描画負荷を抑える：
+  // 画素密度の上限 1.5、3D は最初から軽量モード、人物の段ボール合成は等倍で焼く
+  const isMobile = (() => {
+    try {
+      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const ua = navigator.userAgent ?? '';
+      const smallScreen = Math.min(window.screen?.width ?? 9999, window.screen?.height ?? 9999) < 900;
+      return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (coarse && smallScreen);
+    } catch {
+      return false;
+    }
+  })();
+  const dprCap = isMobile ? 1.5 : 2.5;
+  if (isMobile) renderer.maxCardboardDpr = 1;
+
   const handleResize = (): void => {
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
-    renderer.resize(w, h, window.devicePixelRatio || 1);
+    renderer.resize(w, h, Math.min(dprCap, window.devicePixelRatio || 1));
   };
   window.addEventListener('resize', handleResize);
   window.addEventListener('orientationchange', handleResize);
@@ -104,7 +119,7 @@ function bootstrap(): void {
   }
   handleResize();
 
-  // 【2.5D】Three.js ワールドを遅延読み込み（?gfx=2d で従来の 2D 表示、?gfx=low で軽量モード）。
+  // 【2.5D】Three.js ワールドを遅延読み込み（?gfx=2d で従来の 2D 表示、?gfx=low で軽量モード、?gfx=high で高画質を強制）。
   // WebGL が使えない環境や読み込み失敗時は 2D 表示のまま動き続ける。
   const worldCanvas = document.getElementById('world-canvas') as HTMLCanvasElement | null;
   const gfxParam = new URLSearchParams(window.location?.search ?? '').get('gfx');
@@ -112,7 +127,8 @@ function bootstrap(): void {
     void import('./render/three/World3D')
       .then(({ World3D, DECAL_PPC, CHAR_TEX_W, CHAR_TEX_H }) => {
         if (!World3D.isSupported()) return;
-        const quality = gfxParam === 'low' ? 'low' : 'high';
+        // ?gfx=high で強制的に高画質、?gfx=low またはスマホでは軽量モード
+        const quality = gfxParam === 'high' ? 'high' : gfxParam === 'low' || isMobile ? 'low' : 'high';
         const world = new World3D(worldCanvas, quality);
         renderer.attachWorld3D(world, DECAL_PPC, CHAR_TEX_W, CHAR_TEX_H);
         handleResize();

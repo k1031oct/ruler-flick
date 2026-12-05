@@ -100,6 +100,32 @@ export class CharacterDirector {
     return this.computeOpponent(state, desk, worldToScreen, cursor, clock, dt, headR, pencilLen) !== null;
   }
 
+  /** 点の集合を囲む矩形（pad だけ広げる） */
+  private static boundsOf(pts: ReadonlyArray<Vec2>, pad: number): { x: number; y: number; w: number; h: number } {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const p of pts) {
+      x0 = Math.min(x0, p.x);
+      y0 = Math.min(y0, p.y);
+      x1 = Math.max(x1, p.x);
+      y1 = Math.max(y1, p.y);
+    }
+    return { x: x0 - pad, y: y0 - pad, w: x1 - x0 + pad * 2, h: y1 - y0 + pad * 2 };
+  }
+
+  /** 直前フレームの相手の腕（parts='arms'）または全身（'all'）が収まる範囲。未計算なら null */
+  public opponentBounds(parts: 'arms' | 'all'): { x: number; y: number; w: number; h: number } | null {
+    const f = this.oppFrame;
+    if (!f) return null;
+    const a = f.anchors;
+    const pts: Vec2[] = [a.shoulders[0], a.shoulders[1], f.pose.hands[0], f.pose.hands[1], a.restHands[0], a.restHands[1]];
+    if (parts === 'all') pts.push({ x: a.headCx, y: a.headCy - a.headR * 2.1 });
+    return CharacterDirector.boundsOf(pts, a.headR * 1.4 + 24);
+  }
+
+
   public drawOpponentParts(
     ctx: CanvasRenderingContext2D,
     parts: 'body' | 'arms',
@@ -267,7 +293,7 @@ export class CharacterDirector {
    * 手前のプレイヤーの腕・手を描く
    */
   public drawPlayer(
-    ctx: CanvasRenderingContext2D,
+    ctx: CanvasRenderingContext2D | null,
     state: GameBattleUiState,
     desk: DeskScreenFrame,
     vh: number,
@@ -329,10 +355,9 @@ export class CharacterDirector {
     this.plHands[0].update(dt, targets[0].x, targets[0].y, 70, 13);
     this.plHands[1].update(dt, targets[1].x, targets[1].y, stiff, poses[1] === 'flick' ? 18 : 14);
 
-    drawPlayerSleeves(
-      ctx,
+    this.plFrame = {
       anchors,
-      {
+      pose: {
         hands: [
           { x: this.plHands[0].x, y: this.plHands[0].y },
           { x: this.plHands[1].x, y: this.plHands[1].y }
@@ -341,8 +366,24 @@ export class CharacterDirector {
         curl,
         slump: 0,
         cheer: 0
-      },
-      clock
-    );
+      }
+    };
+    if (ctx) drawPlayerSleeves(ctx, anchors, this.plFrame.pose, clock);
+  }
+
+  private plFrame: { anchors: ReturnType<typeof computePlayerAnchors>; pose: PersonPose } | null = null;
+
+  /** updatePlayer の後に、左右どちらかの腕だけを描く（段ボール合成を腕ごとの小さな範囲で行うため） */
+  public drawPlayerArm(ctx: CanvasRenderingContext2D, i: 0 | 1, clock: number): void {
+    if (!this.plFrame) return;
+    drawPlayerSleeves(ctx, this.plFrame.anchors, this.plFrame.pose, clock, i);
+  }
+
+  /** updatePlayer 後の片腕（袖の付け根〜手）が収まる範囲 */
+  public playerArmBounds(i: 0 | 1): { x: number; y: number; w: number; h: number } | null {
+    const f = this.plFrame;
+    if (!f) return null;
+    const w = f.anchors.armW;
+    return CharacterDirector.boundsOf([f.anchors.roots[i], f.pose.hands[i]], w * 1.3 + 14);
   }
 }
