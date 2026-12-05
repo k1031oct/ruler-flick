@@ -31,6 +31,8 @@ export type TutorialTab = 'CONTROLS' | 'PHENOMENA';
 
 export type TurnPhase =
   | 'SETUP_DRAFT'
+  /** 【V3.3】試合開始時の先攻・後攻ルーレット */
+  | 'TURN_ROULETTE'
   | 'AIM'
   | 'CHARGING'
   | 'SIMULATING'
@@ -124,6 +126,22 @@ export interface ObstacleRenderState {
   readonly yaw: number;
   /** 【V3.2】物理の姿勢（転がる鉛筆・倒れるボトルを描画に反映） */
   readonly quat?: Quat4;
+}
+
+/** 【V3.3】先攻・後攻ルーレット（段ボールの円盤に鉛筆が刺さっている） */
+export interface TurnRouletteState {
+  /** READY: 回すボタン待ち / SPINNING: 回転中 / RESULT: 止まって結果表示 */
+  readonly phase: 'READY' | 'SPINNING' | 'RESULT';
+  /** 円盤の回転角(rad)。0 のとき扇形 0 の始まりが鉛筆（真上）の位置 */
+  readonly angle: number;
+  readonly sectorCount: number;
+  /** 偶数番目の扇形 = P1 先攻、奇数番目 = P2 先攻 */
+  readonly p1Label: string;
+  readonly p2Label: string;
+  /** 結果（RESULT のときだけ意味がある） */
+  readonly first: 'P1' | 'P2';
+  /** RESULT になってからの経過秒 */
+  readonly resultSec: number;
 }
 
 export interface Quat4 {
@@ -315,6 +333,8 @@ export interface GameBattleUiState {
   readonly dustMotes: ReadonlyArray<DustMoteRenderState>;
   /** 【V3.2】机に残る使用痕 */
   readonly deskWear: DeskWearState;
+  /** 【V3.3】先攻・後攻ルーレット（TURN_ROULETTE 中のみ） */
+  readonly turnRoulette: TurnRouletteState | null;
   readonly liveSpeech: LiveSpeechState | null;
   readonly modeWizard: ModeWizardState;
   readonly showMiniGuide: boolean;

@@ -48,6 +48,7 @@ import type {
   RulerRenderState,
   ScreenRoute,
   TurnPhase,
+  TurnRouletteState,
   TutorialTab,
   VisualEffectItem,
   VisualEffectKind
@@ -110,6 +111,19 @@ export class GameBattleViewModel {
   private replayWaitTimer = 0;
 
   private turnPhase: TurnPhase = 'AIM';
+  /** 【V3.3】先攻・後攻ルーレットの状態（試合の1ラウンド目の開始時だけ） */
+  private roulette: {
+    phase: 'READY' | 'SPINNING' | 'RESULT';
+    t: number;
+    dur: number;
+    from: number;
+    to: number;
+    first: Owner;
+    resultSec: number;
+    lastSector: number;
+  } | null = null;
+  /** ルーレットで決まった1ラウンド目の先攻（以降のラウンドは交互） */
+  private matchFirstActor: Owner | null = null;
   private activeActor: Owner = 'P1';
   private matchWinner: Owner | null = null;
 
@@ -494,6 +508,7 @@ export class GameBattleViewModel {
     this.versusManager.onTurnStarted('P1');
     this.controlledPieceId = null;
     this.resetZeroGState();
+    this.setupTurnOrderForRound();
     this.speechFallenIds.clear();
     this.liveSpeech = null;
     this.kingPinchSpokenTurn = -1;
@@ -543,6 +558,10 @@ export class GameBattleViewModel {
     }
     if (key === 'Tab') {
       this.onUiAction({ type: 'TOGGLE_CALLOUTS' });
+      return;
+    }
+    if (this.route === 'BATTLE' && this.turnPhase === 'TURN_ROULETTE' && this.activeModal === 'NONE') {
+      if (key === ' ' || key === 'Enter') this.spinTurnRoulette();
       return;
     }
     if (this.route === 'BATTLE' && this.turnPhase === 'AIM' && this.activeModal === 'NONE') {
@@ -756,6 +775,11 @@ export class GameBattleViewModel {
       case 'DRAFT_ROTATE': {
         this.setupManager.rotateCurrent(action.deltaRad);
         this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'SPIN_TURN_ROULETTE': {
+        this.spinTurnRoulette();
         break;
       }
 
@@ -1560,6 +1584,11 @@ export class GameBattleViewModel {
         break;
       }
 
+      case 'TURN_ROULETTE': {
+        this.updateTurnRoulette(dt);
+        break;
+      }
+
       case 'AIM':
       case 'CHARGING': {
         this.stepDeterministicPhysics(dt, false);
@@ -1892,6 +1921,124 @@ export class GameBattleViewModel {
           yaw: extractEulerAndFlip(o.body!.quaternion).yaw
         }))
     });
+  }
+
+  // =========================================================================
+  // 【V3.3】先攻・後攻ルーレット
+  // =========================================================================
+
+  private static readonly ROULETTE_SECTORS = 8;
+  /** 鉛筆が刺さっている位置（画面の真上）。円盤の角度は時計回りを正とする */
+  private static readonly ROULETTE_POINTER = -Math.PI / 2;
+
+  /**
+   * ラウンド開始時の手番を決める。1ラウンド目はルーレット（回すボタン待ち）、
+   * 2ラウンド目以降はルーレットで決まった先攻から交互。リプレイ・乱戦・オンライン対戦は従来どおり P1 から。
+   */
+  private setupTurnOrderForRound(): void {
+    this.roulette = null;
+    const online = this.isVersusMode && this.versusManager.subMode === 'P2P_ONLINE';
+    if (this.route !== 'BATTLE' || this.isReplayPlayback || this.isBattleRoyale || online) return;
+    const roundIdx = this.versusManager.p1Score + this.versusManager.p2Score;
+    if (roundIdx === 0 || !this.matchFirstActor) {
+      this.matchFirstActor = null;
+      this.roulette = { phase: 'READY', t: 0, dur: 0, from: 0, to: 0, first: 'P1', resultSec: 0, lastSector: -1 };
+      this.turnPhase = 'TURN_ROULETTE';
+      return;
+    }
+    const first: Owner = roundIdx % 2 === 0 ? this.matchFirstActor : this.matchFirstActor === 'P1' ? 'P2' : 'P1';
+    this.beginFirstTurn(first);
+  }
+
+  private beginFirstTurn(first: Owner): void {
+    this.activeActor = first;
+    this.versusManager.onTurnStarted(first);
+    this.phaseTimerSec = 0;
+    this.turnPhase = first === 'P1' || this.isVersusMode ? 'AIM' : 'CPU_THINKING';
+  }
+
+  private spinTurnRoulette(): void {
+    const r = this.roulette;
+    if (this.turnPhase !== 'TURN_ROULETTE' || !r || r.phase !== 'READY') return;
+    // 結果は試合シードから決定論的に決める（同じシードなら同じ先攻）
+    const rng = new PRNG(mixSeed(this.matchSeed, 0x5eed + 31));
+    const first: Owner = rng.next() < 0.5 ? 'P1' : 'P2';
+    const n = GameBattleViewModel.ROULETTE_SECTORS;
+    const sa = (Math.PI * 2) / n;
+    const k = rng.int(0, n / 2 - 1) * 2 + (first === 'P1' ? 0 : 1);
+    const off = rng.range(0.18, 0.82);
+    // 鉛筆の下に来る円盤上の角度 = POINTER − angle  →  angle = POINTER − (k+off)·sa
+    let to = GameBattleViewModel.ROULETTE_POINTER - (k + off) * sa;
+    const turns = 5 + rng.int(0, 2);
+    while (to < r.from + turns * Math.PI * 2) to += Math.PI * 2;
+    r.phase = 'SPINNING';
+    r.t = 0;
+    r.dur = 3.1 + rng.range(0, 0.6);
+    r.to = to;
+    r.first = first;
+    this.soundEngine.playUiClick();
+  }
+
+  private rouletteAngle(): number {
+    const r = this.roulette;
+    if (!r) return 0;
+    if (r.phase === 'READY') return r.from;
+    if (r.phase === 'RESULT') return r.to;
+    const u = Math.min(1, r.t / Math.max(0.01, r.dur));
+    // 最初は勢いよく、最後はじわっと止まる
+    const e = 1 - Math.pow(1 - u, 3.2);
+    return r.from + (r.to - r.from) * e;
+  }
+
+  private updateTurnRoulette(dt: number): void {
+    const r = this.roulette;
+    if (!r) {
+      this.beginFirstTurn('P1');
+      return;
+    }
+    if (r.phase === 'READY') {
+      // 待っている間もゆっくり揺らして「回せる」ことを見せる
+      r.from += dt * 0.25;
+      return;
+    }
+    if (r.phase === 'SPINNING') {
+      r.t += dt;
+      const sa = (Math.PI * 2) / GameBattleViewModel.ROULETTE_SECTORS;
+      const sector = Math.floor((GameBattleViewModel.ROULETTE_POINTER - this.rouletteAngle()) / sa);
+      if (sector !== r.lastSector) {
+        r.lastSector = sector;
+        // 鉛筆が仕切りを越えるたびにカチッ
+        this.soundEngine.playTeeterTap(0.5);
+      }
+      if (r.t >= r.dur) {
+        r.phase = 'RESULT';
+        r.resultSec = 0;
+        this.matchFirstActor = r.first;
+        this.soundEngine.audioKit.playHanamaruStamp();
+      }
+      return;
+    }
+    r.resultSec += dt;
+    if (r.resultSec >= 1.6) {
+      const first = r.first;
+      this.roulette = null;
+      this.beginFirstTurn(first);
+    }
+  }
+
+  private buildTurnRouletteState(): TurnRouletteState | null {
+    const r = this.roulette;
+    if (!r || this.turnPhase !== 'TURN_ROULETTE') return null;
+    const p2Name = this.isVersusMode ? 'P2' : (this.opponentNpc?.name ?? '相手');
+    return {
+      phase: r.phase,
+      angle: this.rouletteAngle(),
+      sectorCount: GameBattleViewModel.ROULETTE_SECTORS,
+      p1Label: this.isVersusMode ? 'P1' : 'あなた',
+      p2Label: p2Name,
+      first: r.first === 'P2' ? 'P2' : 'P1',
+      resultSec: r.resultSec
+    };
   }
 
   /** 【V3.2】衝突点のすぐそばにある障害物の種類（材質別の衝突音用） */
@@ -2535,6 +2682,7 @@ export class GameBattleViewModel {
         kind: d.kind
       })),
       deskWear: this.deskFeel.wearState,
+      turnRoulette: this.buildTurnRouletteState(),
       liveSpeech: this.liveSpeech ? { ...this.liveSpeech } : null,
       modeWizard: { ...this.modeWizard },
       showMiniGuide: this.route === 'HOME' && !this.miniGuideDismissed && profile.clearedStages.length === 0
