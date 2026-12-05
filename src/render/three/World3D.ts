@@ -63,6 +63,10 @@ interface RulerFlight {
   dir: THREE.Vector3;
   spin: number;
   hitDone: boolean;
+  /** 【V3.2.1】放物線で飛ぶ：机を離れた時の速度（three 座標）と姿勢・角速度 */
+  vel: THREE.Vector3;
+  q0: THREE.Quaternion;
+  angVel: THREE.Vector3;
   /** 貫通後に飛び去る時間 */
   after: number;
 }
@@ -789,88 +793,103 @@ export class World3D {
   // -------------------------------------------------------------------------
 
   private maybeLaunchAtStandee(e: RulerEntry, r: RulerRenderState): void {
-    if (!this.standee.visible) return;
+    if (!this.standee.visible || !r.velocity3D) return;
     // 机の奥側の縁から落ちた定規だけ
     if (r.position3D.y < this.deskH / 2 - 1.5 || Math.abs(r.position3D.x) > this.deskW / 2 + 2) return;
-    const speed = r.speed;
-    if (speed < 4) return;
-    // 当てる場所：定規の左右位置に近い、胴体〜顔の塗られている点
-    const edgeRow = this.characterEdgeRow();
-    const seed = (r.id.length * 131 + Math.floor(r.position3D.x * 10) * 7 + Math.floor(speed)) >>> 0;
-    let px = CHAR_TEX_W / 2 + r.position3D.x / CHAR_CM_PER_PX;
-    const baseRow = edgeRow - 18 - (seed % 5) * 14;
-    let target: { x: number; y: number } | null = null;
-    for (let k = 0; k < 24 && !target; k++) {
-      const py = baseRow - (k % 6) * 10;
-      if (this.standee.isSolid(px, py)) target = { x: px, y: py };
-      else px += (CHAR_TEX_W / 2 - px) * 0.25;
+    const v = r.velocity3D;
+    if (v.y < 3) return;
+    // 【V3.2.1】机を離れた時の速度のまま放物線で飛ばし、実際に板と交わる点に絵があるときだけ当てる。
+    // （以前は必ず相手の胴〜顔へ曲がって飛んでいき、どんな落ち方でも当たっていた）
+    const G = 98;
+    const vel = new THREE.Vector3(v.x, v.z, -v.y);
+    const from = e.group.position.clone();
+    // 定規の先端（奥側）から当たる：中心から奥方向へのはみ出し量
+    const yaw = r.rotation3D.yaw;
+    const lead = Math.abs(Math.sin(yaw)) * r.spec.length * 0.5 + Math.abs(Math.cos(yaw)) * r.spec.width * 0.5;
+    const nrm = this.standee.normal(new THREE.Vector3());
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(nrm, this.standee.pxToWorld(CHAR_TEX_W / 2, 0, new THREE.Vector3()));
+    const p = from.clone();
+    const prev = new THREE.Vector3();
+    const tip = new THREE.Vector3();
+    const fwd = new THREE.Vector3(0, 0, -1);
+    let tHit = -1;
+    let hitPx: { x: number; y: number } | null = null;
+    const STEP = 1 / 240;
+    for (let t = STEP; t <= 0.7; t += STEP) {
+      prev.copy(p);
+      p.set(from.x + vel.x * t, from.y + vel.y * t - 0.5 * G * t * t, from.z + vel.z * t);
+      tip.copy(p).addScaledVector(fwd, lead);
+      if (plane.distanceToPoint(tip) * plane.distanceToPoint(prev.clone().addScaledVector(fwd, lead)) <= 0) {
+        const dir = tip.clone().sub(prev.clone().addScaledVector(fwd, lead)).normalize();
+        hitPx = this.standee.rayToPx(new THREE.Ray(prev.clone().addScaledVector(fwd, lead), dir));
+        tHit = t;
+        break;
+      }
+      if (p.y < -60) break;
     }
-    if (!target) return;
-    const mode: RulerFlight['mode'] = speed >= 16 ? 'pierce' : 'stick';
-    const from = new THREE.Vector3(r.position3D.x, r.position3D.z, -r.position3D.y);
-    const to = this.standee.pxToWorld(target.x, target.y, new THREE.Vector3());
-    const dir = to.clone().sub(from).normalize();
-    const dist = from.distanceTo(to);
-    const ctrl = from.clone().lerp(to, 0.5);
-    ctrl.y += Math.max(2, dist * 0.35);
-    const dur = Math.max(0.16, Math.min(0.4, dist / (mode === 'pierce' ? 120 : 80)));
+    if (tHit < 0 || !hitPx || !this.standee.isSolid(hitPx.x, hitPx.y)) return;
+    const impactVel = new THREE.Vector3(vel.x, vel.y - G * tHit, vel.z);
+    const impactSpeed = impactVel.length();
+    if (impactSpeed < 12) return;
+    const mode: RulerFlight['mode'] = impactSpeed >= 40 ? 'pierce' : 'stick';
+    const to = this.standee.pxToWorld(hitPx.x, hitPx.y, new THREE.Vector3());
+    const av = r.angularVelocity3D ?? { x: 0, y: 0, z: 0 };
     e.flight = {
       mode,
       t: 0,
-      dur,
+      dur: tHit,
       from,
-      ctrl,
+      ctrl: from.clone(),
       to,
-      dir,
-      spin: (seed % 2 === 0 ? 1 : -1) * (mode === 'pierce' ? 26 : 16),
+      dir: impactVel.clone().normalize(),
+      spin: 0,
       hitDone: false,
-      after: 0
+      after: 0,
+      vel,
+      q0: e.group.quaternion.clone(),
+      angVel: new THREE.Vector3(av.x, av.z, -av.y)
     };
-    (e.flight as RulerFlight & { px: number; py: number }).px = target.x;
-    (e.flight as RulerFlight & { px: number; py: number }).py = target.y;
+    (e.flight as RulerFlight & { px: number; py: number }).px = hitPx.x;
+    (e.flight as RulerFlight & { px: number; py: number }).py = hitPx.y;
     e.group.visible = true;
     e.capMat.opacity = e.baseOpacity;
     e.sideMat.opacity = e.sideOpacity;
   }
 
+  /** 角速度ベクトルで姿勢を回す */
+  private static spinQuat(q0: THREE.Quaternion, w: THREE.Vector3, t: number, out: THREE.Quaternion): THREE.Quaternion {
+    const mag = w.length();
+    if (mag < 1e-4) return out.copy(q0);
+    const dq = new THREE.Quaternion().setFromAxisAngle(w.clone().divideScalar(mag), mag * t);
+    return out.copy(dq).multiply(q0);
+  }
+
   private updateFlight(e: RulerEntry, r: RulerRenderState, dt: number): void {
     const f = e.flight as RulerFlight & { px: number; py: number };
-    const q = new THREE.Quaternion();
     if (!f.hitDone) {
-      f.t = Math.min(1, f.t + dt / f.dur);
+      f.t = Math.min(f.dur, f.t + dt);
       const t = f.t;
-      const a = f.from.clone().multiplyScalar((1 - t) * (1 - t));
-      const b = f.ctrl.clone().multiplyScalar(2 * (1 - t) * t);
-      const c = f.to.clone().multiplyScalar(t * t);
-      const pos = a.add(b).add(c);
-      // 進行方向（接線）に定規の長辺を向け、くるくる回しながら飛ばす
-      const tan = f.ctrl.clone().sub(f.from).multiplyScalar(2 * (1 - t)).add(f.to.clone().sub(f.ctrl).multiplyScalar(2 * t)).normalize();
-      q.setFromUnitVectors(new THREE.Vector3(1, 0, 0), tan);
-      const roll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), f.t * f.spin * f.dur);
-      e.group.quaternion.copy(q.multiply(roll));
-      e.group.position.copy(pos);
+      // 机を離れた時の速度・角速度のまま放物線を描く（狙いの補正はしない）
+      e.group.position.set(f.from.x + f.vel.x * t, f.from.y + f.vel.y * t - 0.5 * 98 * t * t, f.from.z + f.vel.z * t);
+      World3D.spinQuat(f.q0, f.angVel, t, e.group.quaternion);
       e.group.visible = true;
-      if (t >= 1) {
+      if (t >= f.dur) {
         f.hitDone = true;
+        const tan = new THREE.Vector3(f.vel.x, f.vel.y - 98 * f.dur, f.vel.z).normalize();
         f.dir = tan;
         // 穴の大きさは定規の幅から（大きな三角定規でも顔が全部消えないよう上限あり）
         const w = Math.min(2.6, Math.max(0.8, r.spec.width ?? 3));
         const holeR = (w / CHAR_CM_PER_PX) * (f.mode === 'pierce' ? 0.95 : 0.42);
         const ang = Math.atan2(-tan.y, tan.x) * 0.3;
         this.standee.addHole({ x: f.px, y: f.py, r: holeR, kind: f.mode, angle: ang, seed: Math.floor(f.px * 13 + f.py) });
-        this.standee.knock(f.mode === 'pierce' ? 1 : 0.7, Math.sign(f.to.x - f.from.x) || 1);
+        this.standee.knock(f.mode === 'pierce' ? 1 : 0.7, Math.sign(f.vel.x) || 1);
         this.standee.commit();
         this.pulseImpact(f.mode === 'pierce' ? 0.9 : 0.6);
         const s = this.worldToScreen3(f.to);
         this.cardboardHits.push({ x: s.x, y: s.y, kind: f.mode });
         if (f.mode === 'stick') {
-          // 少し食い込ませて板にくっつける（板と一緒に揺れる）
-          // 真っすぐ奥向きだとカメラから見えないので、斜めに刺さった角度にする
-          const side = Math.sign(f.to.x - f.from.x) || 1;
-          const stickDir = tan.clone().add(new THREE.Vector3(0.9 * side, 0.55, 0)).normalize();
-          const sq = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), stickDir);
-          e.group.quaternion.copy(sq);
-          e.group.position.copy(f.to).addScaledVector(stickDir, e.length * 0.12);
+          // 当たった向きのまま少し食い込ませて板にくっつける（板と一緒に揺れる）
+          e.group.position.addScaledVector(tan, e.length * 0.08);
           this.standee.group.attach(e.group);
         }
       }
@@ -879,10 +898,10 @@ export class World3D {
     if (f.mode === 'pierce') {
       // 板を抜けて向こう側へ飛び去り、消える
       f.after += dt;
-      e.group.position.addScaledVector(f.dir, dt * 140);
+      e.group.position.addScaledVector(f.dir, dt * f.vel.length() * 0.6);
       e.group.position.y -= f.after * f.after * 30 * dt;
-      const roll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), dt * f.spin);
-      e.group.quaternion.multiply(roll);
+      f.t += dt;
+      World3D.spinQuat(f.q0, f.angVel, f.t, e.group.quaternion);
       const alpha = Math.max(0, 1 - f.after / 0.45);
       e.capMat.transparent = true;
       e.sideMat.transparent = true;
