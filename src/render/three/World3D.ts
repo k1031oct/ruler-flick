@@ -4,6 +4,7 @@ import type { StageConfig } from '../../data/StageData';
 import type { ObstacleRenderState, RulerRenderState } from '../../viewmodel/GameBattleUiState';
 import { LIGHTING_PRESETS, timeOfDayForStage, type LightingPreset } from './LightingPresets';
 import { PostFx } from './PostFx';
+import { CardboardStandee } from './CardboardStandee';
 
 /**
  * 【シリーズ共通 3D】机の上の 2.5D ワールド描画（Three.js / WebGL）
@@ -51,8 +52,29 @@ export interface WorldFx {
   readonly floating: boolean;
 }
 
+/** 机の奥へすっ飛んだ定規が段ボールの相手に当たる演出の状態 */
+interface RulerFlight {
+  mode: 'pierce' | 'stick';
+  t: number;
+  dur: number;
+  from: THREE.Vector3;
+  ctrl: THREE.Vector3;
+  to: THREE.Vector3;
+  dir: THREE.Vector3;
+  spin: number;
+  hitDone: boolean;
+  /** 貫通後に飛び去る時間 */
+  after: number;
+}
+
 interface RulerEntry {
   key: string;
+  flight?: RulerFlight;
+  /** fallAnimProgress を見て一度だけ判定するためのフラグ */
+  flightChecked?: boolean;
+  baseOpacity: number;
+  baseTransparent: boolean;
+  sideOpacity: number;
   group: THREE.Group;
   mesh: THREE.Mesh;
   geo: THREE.BufferGeometry;
@@ -75,7 +97,7 @@ const ELEVATION = THREE.MathUtils.degToRad(58);
 const FOV = 26;
 /** キャラ板のテクスチャ解像度と実寸 */
 export const CHAR_TEX_W = 640;
-export const CHAR_TEX_H = 240;
+export const CHAR_TEX_H = 320;
 export const CHAR_CM_PER_PX = 0.15;
 /** デカールの解像度（px / cm） */
 export const DECAL_PPC = 10;
@@ -111,8 +133,12 @@ export class World3D {
   public readonly canvas: HTMLCanvasElement;
   public readonly decalCanvas: HTMLCanvasElement;
   public readonly decalCtx: CanvasRenderingContext2D;
-  public readonly characterCanvas: HTMLCanvasElement;
-  public readonly characterCtx: CanvasRenderingContext2D;
+  public get characterCanvas(): HTMLCanvasElement {
+    return this.standee.art;
+  }
+  public get characterCtx(): CanvasRenderingContext2D {
+    return this.standee.artCtx;
+  }
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
@@ -127,8 +153,9 @@ export class World3D {
   private deskTex: THREE.CanvasTexture | null = null;
   private readonly decalTex: THREE.CanvasTexture;
   private decalMesh: THREE.Mesh | null = null;
-  private readonly charTex: THREE.CanvasTexture;
-  private readonly charMesh: THREE.Mesh;
+  private readonly standee: CardboardStandee;
+  /** 段ボールへの当たり（画面座標）。Renderer が粉・破片の演出に使う */
+  private readonly cardboardHits: Array<{ x: number; y: number; kind: 'pierce' | 'stick' }> = [];
   private backdropTex: THREE.CanvasTexture | null = null;
 
   private readonly rulers = new Map<string, RulerEntry>();
@@ -199,17 +226,9 @@ export class World3D {
     this.decalTex = new THREE.CanvasTexture(this.decalCanvas);
     this.decalTex.colorSpace = THREE.SRGBColorSpace;
 
-    // 対戦相手の板
-    this.characterCanvas = document.createElement('canvas');
-    this.characterCanvas.width = CHAR_TEX_W;
-    this.characterCanvas.height = CHAR_TEX_H;
-    this.characterCtx = this.characterCanvas.getContext('2d')!;
-    this.charTex = new THREE.CanvasTexture(this.characterCanvas);
-    this.charTex.colorSpace = THREE.SRGBColorSpace;
-    const charMat = new THREE.MeshBasicMaterial({ map: this.charTex, color: 0xe4e4e4, transparent: true, alphaTest: 0.02, depthWrite: true, toneMapped: false });
-    this.charMesh = new THREE.Mesh(new THREE.PlaneGeometry(CHAR_TEX_W * CHAR_CM_PER_PX, CHAR_TEX_H * CHAR_CM_PER_PX), charMat);
-    this.charMesh.visible = false;
-    this.scene.add(this.charMesh);
+    // 対戦相手：段ボールの立て看板
+    this.standee = new CardboardStandee(CHAR_TEX_W, CHAR_TEX_H, CHAR_CM_PER_PX, -ELEVATION * 0.72);
+    this.scene.add(this.standee.group);
 
     this.post = quality === 'high' ? new PostFx(this.renderer, this.scene, this.camera, true) : new PostFx(this.renderer, this.scene, this.camera, false);
   }
@@ -378,17 +397,30 @@ export class World3D {
     ground.receiveShadow = true;
     this.deskGroup.add(ground);
 
-    // 相手キャラの板：机の奥の縁に立て、カメラに正対させる
-    this.charMesh.rotation.set(-ELEVATION, 0, 0);
     this.placeCharacter();
+    this.standee.clearDamage();
   }
 
   private placeCharacter(): void {
-    const h = CHAR_TEX_H * CHAR_CM_PER_PX;
-    // 板の下端を机の奥の縁に合わせる（傾けた板の中心を計算）
-    const cy = (h / 2) * Math.cos(ELEVATION);
-    const cz = -(h / 2) * Math.sin(ELEVATION);
-    this.charMesh.position.set(0, cy - 2.5, -this.deskH / 2 + cz - 1.5);
+    // 段ボールの立て看板：机の奥の縁から少し離して床側に足元を置き、やや後ろへ傾ける。
+    // 足元は机の天板の陰に隠れる高さ（視線が机の縁をかすめる線より下）にする。
+    this.standee.placeAt(0, -10, -this.deskH / 2 - 4.5);
+    this.standee.update(1 / 60);
+  }
+
+  /** 机の奥の縁をかすめる視線が段ボール板と交わる行（テクスチャ px）。これより下は机に隠れる */
+  public characterEdgeRow(): number {
+    this.camera.updateMatrixWorld();
+    const edge = new THREE.Vector3(0, 0.05, -this.deskH / 2);
+    const origin = new THREE.Vector3().setFromMatrixPosition(this.camera.matrixWorld);
+    const ray = new THREE.Ray(origin, edge.sub(origin).normalize());
+    const hit = this.standee.rayToPx(ray);
+    return hit ? Math.max(120, Math.min(CHAR_TEX_H - 2, hit.y)) : CHAR_TEX_H - 40;
+  }
+
+  /** 段ボールに当たった演出（画面座標）を取り出す */
+  public consumeCardboardHits(): Array<{ x: number; y: number; kind: 'pierce' | 'stick' }> {
+    return this.cardboardHits.splice(0, this.cardboardHits.length);
   }
 
   private resizeDecal(): void {
@@ -519,16 +551,17 @@ export class World3D {
 
   /** 相手キャラ板の px 座標 → 画面座標 */
   public characterToScreen(px: number, py: number): Vec2 {
-    const lx = (px - CHAR_TEX_W / 2) * CHAR_CM_PER_PX;
-    const ly = (CHAR_TEX_H / 2 - py) * CHAR_CM_PER_PX;
-    this.tmpV.set(lx, ly, 0);
-    this.charMesh.updateMatrixWorld();
-    this.tmpV.applyMatrix4(this.charMesh.matrixWorld).project(this.camera);
+    this.standee.pxToWorld(px, py, this.tmpV).project(this.camera);
+    return { x: (this.tmpV.x + 1) * 0.5 * this.vw, y: (1 - this.tmpV.y) * 0.5 * this.vh };
+  }
+
+  private worldToScreen3(v: THREE.Vector3): Vec2 {
+    this.tmpV.copy(v).project(this.camera);
     return { x: (this.tmpV.x + 1) * 0.5 * this.vw, y: (1 - this.tmpV.y) * 0.5 * this.vh };
   }
 
   public setCharacterVisible(v: boolean): void {
-    this.charMesh.visible = v;
+    this.standee.setVisible(v);
   }
 
   public markDecalDirty(): void {
@@ -536,7 +569,7 @@ export class World3D {
   }
 
   public markCharacterDirty(): void {
-    this.charTex.needsUpdate = true;
+    this.standee.commit();
   }
 
   public pulseImpact(k: number): void {
@@ -554,8 +587,21 @@ export class World3D {
       const key = `${r.spec.id}|${r.spec.palette.fillRgba}|${r.spec.palette.pattern}|${flipped}|${r.isControlled}`;
       let e = this.rulers.get(r.id);
       if (!e || e.key !== key) {
-        if (e) this.disposeRuler(e);
+        const old = e;
         e = this.buildRuler(r, painter, key);
+        if (old) {
+          // 飛行中・刺さり中に見た目のキーが変わった（裏返り等）場合も状態と位置を引き継ぐ
+          e.flight = old.flight;
+          e.flightChecked = old.flightChecked;
+          if (old.flight) {
+            const parent = old.group.parent ?? this.scene;
+            parent.add(e.group);
+            e.group.position.copy(old.group.position);
+            e.group.quaternion.copy(old.group.quaternion);
+            e.group.visible = old.group.visible;
+          }
+          this.disposeRuler(old);
+        }
         this.rulers.set(r.id, e);
       }
       e.seen = true;
@@ -624,10 +670,46 @@ export class World3D {
       minX = Math.min(minX, p.x);
       maxX = Math.max(maxX, p.x);
     }
-    return { key, group, mesh, geo, base, capMat, sideMat, tex: map, lastBend: 0, length: maxX - minX, seen: true };
+    return {
+      key,
+      group,
+      mesh,
+      geo,
+      base,
+      capMat,
+      sideMat,
+      tex: map,
+      lastBend: 0,
+      length: maxX - minX,
+      seen: true,
+      baseOpacity: capMat.opacity,
+      baseTransparent: capMat.transparent,
+      sideOpacity: sideMat.opacity
+    };
   }
 
   private updateRuler(e: RulerEntry, r: RulerRenderState, fx: WorldFx): void {
+    // 新しいラウンドで定規が机に戻ったら、刺さり・貫通の状態と段ボールの穴を元に戻す
+    if (r.fallAnimProgress <= 0 && (e.flight || e.flightChecked)) {
+      if (e.flight) {
+        this.scene.attach(e.group);
+        this.standee.clearDamage();
+      }
+      e.flight = undefined;
+      e.flightChecked = false;
+      e.capMat.opacity = e.baseOpacity;
+      e.capMat.transparent = e.baseTransparent;
+      e.sideMat.opacity = e.sideOpacity;
+      e.sideMat.transparent = e.baseTransparent;
+    }
+    if (!e.flightChecked && r.fallAnimProgress > 0) {
+      e.flightChecked = true;
+      this.maybeLaunchAtStandee(e, r);
+    }
+    if (e.flight) {
+      this.updateFlight(e, r, fx.dt);
+      return;
+    }
     const bob =
       fx.floating && r.fallAnimProgress <= 0
         ? Math.sin(this.clock * 1.7 + (r.id.length * 7.3) % 6.28) * 0.6 + 0.4
@@ -666,8 +748,116 @@ export class World3D {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // 段ボールの相手へすっ飛ぶ定規（演出のみ。物理・勝敗には影響しない）
+  // -------------------------------------------------------------------------
+
+  private maybeLaunchAtStandee(e: RulerEntry, r: RulerRenderState): void {
+    if (!this.standee.visible) return;
+    // 机の奥側の縁から落ちた定規だけ
+    if (r.position3D.y < this.deskH / 2 - 1.5 || Math.abs(r.position3D.x) > this.deskW / 2 + 2) return;
+    const speed = r.speed;
+    if (speed < 4) return;
+    // 当てる場所：定規の左右位置に近い、胴体〜顔の塗られている点
+    const edgeRow = this.characterEdgeRow();
+    const seed = (r.id.length * 131 + Math.floor(r.position3D.x * 10) * 7 + Math.floor(speed)) >>> 0;
+    let px = CHAR_TEX_W / 2 + r.position3D.x / CHAR_CM_PER_PX;
+    const baseRow = edgeRow - 18 - (seed % 5) * 14;
+    let target: { x: number; y: number } | null = null;
+    for (let k = 0; k < 24 && !target; k++) {
+      const py = baseRow - (k % 6) * 10;
+      if (this.standee.isSolid(px, py)) target = { x: px, y: py };
+      else px += (CHAR_TEX_W / 2 - px) * 0.25;
+    }
+    if (!target) return;
+    const mode: RulerFlight['mode'] = speed >= 16 ? 'pierce' : 'stick';
+    const from = new THREE.Vector3(r.position3D.x, r.position3D.z, -r.position3D.y);
+    const to = this.standee.pxToWorld(target.x, target.y, new THREE.Vector3());
+    const dir = to.clone().sub(from).normalize();
+    const dist = from.distanceTo(to);
+    const ctrl = from.clone().lerp(to, 0.5);
+    ctrl.y += Math.max(2, dist * 0.35);
+    const dur = Math.max(0.16, Math.min(0.4, dist / (mode === 'pierce' ? 120 : 80)));
+    e.flight = {
+      mode,
+      t: 0,
+      dur,
+      from,
+      ctrl,
+      to,
+      dir,
+      spin: (seed % 2 === 0 ? 1 : -1) * (mode === 'pierce' ? 26 : 16),
+      hitDone: false,
+      after: 0
+    };
+    (e.flight as RulerFlight & { px: number; py: number }).px = target.x;
+    (e.flight as RulerFlight & { px: number; py: number }).py = target.y;
+    e.group.visible = true;
+    e.capMat.opacity = e.baseOpacity;
+    e.sideMat.opacity = e.sideOpacity;
+  }
+
+  private updateFlight(e: RulerEntry, r: RulerRenderState, dt: number): void {
+    const f = e.flight as RulerFlight & { px: number; py: number };
+    const q = new THREE.Quaternion();
+    if (!f.hitDone) {
+      f.t = Math.min(1, f.t + dt / f.dur);
+      const t = f.t;
+      const a = f.from.clone().multiplyScalar((1 - t) * (1 - t));
+      const b = f.ctrl.clone().multiplyScalar(2 * (1 - t) * t);
+      const c = f.to.clone().multiplyScalar(t * t);
+      const pos = a.add(b).add(c);
+      // 進行方向（接線）に定規の長辺を向け、くるくる回しながら飛ばす
+      const tan = f.ctrl.clone().sub(f.from).multiplyScalar(2 * (1 - t)).add(f.to.clone().sub(f.ctrl).multiplyScalar(2 * t)).normalize();
+      q.setFromUnitVectors(new THREE.Vector3(1, 0, 0), tan);
+      const roll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), f.t * f.spin * f.dur);
+      e.group.quaternion.copy(q.multiply(roll));
+      e.group.position.copy(pos);
+      e.group.visible = true;
+      if (t >= 1) {
+        f.hitDone = true;
+        f.dir = tan;
+        // 穴の大きさは定規の幅から（大きな三角定規でも顔が全部消えないよう上限あり）
+        const w = Math.min(2.6, Math.max(0.8, r.spec.width ?? 3));
+        const holeR = (w / CHAR_CM_PER_PX) * (f.mode === 'pierce' ? 0.95 : 0.42);
+        const ang = Math.atan2(-tan.y, tan.x) * 0.3;
+        this.standee.addHole({ x: f.px, y: f.py, r: holeR, kind: f.mode, angle: ang, seed: Math.floor(f.px * 13 + f.py) });
+        this.standee.knock(f.mode === 'pierce' ? 1 : 0.7, Math.sign(f.to.x - f.from.x) || 1);
+        this.standee.commit();
+        this.pulseImpact(f.mode === 'pierce' ? 0.9 : 0.6);
+        const s = this.worldToScreen3(f.to);
+        this.cardboardHits.push({ x: s.x, y: s.y, kind: f.mode });
+        if (f.mode === 'stick') {
+          // 少し食い込ませて板にくっつける（板と一緒に揺れる）
+          // 真っすぐ奥向きだとカメラから見えないので、斜めに刺さった角度にする
+          const side = Math.sign(f.to.x - f.from.x) || 1;
+          const stickDir = tan.clone().add(new THREE.Vector3(0.9 * side, 0.55, 0)).normalize();
+          const sq = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), stickDir);
+          e.group.quaternion.copy(sq);
+          e.group.position.copy(f.to).addScaledVector(stickDir, e.length * 0.12);
+          this.standee.group.attach(e.group);
+        }
+      }
+      return;
+    }
+    if (f.mode === 'pierce') {
+      // 板を抜けて向こう側へ飛び去り、消える
+      f.after += dt;
+      e.group.position.addScaledVector(f.dir, dt * 140);
+      e.group.position.y -= f.after * f.after * 30 * dt;
+      const roll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), dt * f.spin);
+      e.group.quaternion.multiply(roll);
+      const alpha = Math.max(0, 1 - f.after / 0.45);
+      e.capMat.transparent = true;
+      e.sideMat.transparent = true;
+      e.capMat.opacity = e.baseOpacity * alpha;
+      e.sideMat.opacity = e.sideOpacity * alpha;
+      e.group.visible = alpha > 0.01;
+    }
+  }
+
   private disposeRuler(e: RulerEntry): void {
-    this.scene.remove(e.group);
+    e.group.removeFromParent();
     e.geo.dispose();
     e.capMat.dispose();
     e.sideMat.dispose();
@@ -821,6 +1011,7 @@ export class World3D {
   public render(fx: WorldFx): void {
     this.watchPerformance();
     this.clock += fx.dt;
+    this.standee.update(fx.dt);
     if (fx.impact > 0) this.pulseImpact(fx.impact);
     this.impactPulse = Math.max(0, this.impactPulse - fx.dt * 4);
     this.camera.updateMatrixWorld();

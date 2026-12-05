@@ -142,6 +142,25 @@ export class ParticleField {
     }
   }
 
+  /** 段ボールが破れた紙片（茶色の芯と白い表紙の切れ端が飛び散って落ちる） */
+  public burstPaper(x: number, y: number, intensity: number, scale: number): void {
+    const k = Math.max(0.2, Math.min(1, intensity));
+    const r = this.rnd;
+    const n = Math.round(8 + k * 14);
+    for (let i = 0; i < n; i++) {
+      const a = r() * Math.PI * 2;
+      const sp = (40 + r() * 150 * k) * scale;
+      const c = r() < 0.6 ? (r() < 0.5 ? '#b0824f' : '#8a6239') : '#f6f0e1';
+      this.spawn('chip', x, y, Math.cos(a) * sp, Math.sin(a) * sp - 70 * scale, 0.5 + r() * 0.5, (2 + r() * 3.2) * scale, c);
+    }
+    const dustN = Math.round(3 + k * 4);
+    for (let i = 0; i < dustN; i++) {
+      const a = r() * Math.PI * 2;
+      const sp = (10 + r() * 30) * scale;
+      this.spawn('dust', x, y, Math.cos(a) * sp, Math.sin(a) * sp * 0.6, 0.5 + r() * 0.4, (5 + r() * 5) * scale, 'rgba(176, 130, 82, 1)');
+    }
+  }
+
   /** 机から落ちた瞬間の大きな粉けむり */
   public burstFall(x: number, y: number, scale: number): void {
     for (let i = 0; i < 18; i++) {
