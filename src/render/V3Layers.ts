@@ -423,14 +423,7 @@ export function drawOpponentLookingDown(
   const col = uniformColors(style.uniform);
 
   ctx.save();
-  if (drawArms) {
-  // 机の表面に落ちる人物の影（見下ろしの映り込み）
-  const shadowG = ctx.createRadialGradient(headCx, edgeY + headR * 0.4, 4, headCx, edgeY + headR * 0.4, headR * 3.4);
-  shadowG.addColorStop(0, 'rgba(0,0,0,0.30)');
-  shadowG.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = shadowG;
-  ctx.fillRect(headCx - headR * 3.4, edgeY, headR * 6.8, headR * 2.6);
-  }
+  // 人物は段ボールの切り抜きなので、机に落ちる人影は描かない（厚みと切り口は CardboardCompositor が付ける）
   if (drawBody) {
 
   // 胴体（机の奥の縁から先は机に隠れる）

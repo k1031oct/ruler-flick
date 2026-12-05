@@ -21,6 +21,7 @@ import { ParticleField } from './fx/ParticleFx';
 import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
 import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
 import { bakeClassroomBackdrop } from './illust/ClassroomBackdrop';
+import { CardboardCompositor, type CardboardStyle } from './fx/CardboardCutout';
 import { svgGeneration } from './illust/SvgRaster';
 import {
   drawDustMotes,
@@ -330,7 +331,11 @@ export class Renderer implements ViewportCoordinateMapper {
     // 4.5 【V3.0】ソロ対戦相手の見下ろし映り込み
     if (showPeople && state.opponentNpc) {
       this.characters.tick(state, safeDt);
-      opponentHead = this.characters.drawOpponent(ctx, state, deskFrame, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+      const vw = this.viewportW;
+      const vh = this.viewportH;
+      this.withCardboard(ctx, { x: 0, y: 0, w: vw, h: vh }, 1, { margin: 4, rim: 2.5, thickness: 4 }, (l) => {
+        opponentHead = this.characters.drawOpponent(l, state, deskFrame, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+      });
     }
 
     // 5. エフェクト背面（エアトレイル・負圧リング・コンパス引っ掻き傷・粉煙）
@@ -379,7 +384,9 @@ export class Renderer implements ViewportCoordinateMapper {
 
     // 7.5 【V3.0】手前のプレイヤーの手元・袖 ＆ 対戦相手のライブ発言
     if (showPeople) {
-      this.characters.drawPlayer(ctx, state, deskFrame, this.viewportH, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+      this.withCardboard(ctx, { x: 0, y: 0, w: this.viewportW, h: this.viewportH }, 1, { margin: 4, rim: 2.5, thickness: 5 }, (l) => {
+        this.characters.drawPlayer(l, state, deskFrame, this.viewportH, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+      });
     }
     // 7.8 決着スローモーション（周辺減光＋集中線＋映画帯）
     if (state.slowMo > 0.01) {
@@ -612,7 +619,11 @@ export class Renderer implements ViewportCoordinateMapper {
       const cursorDecal = this.worldToScreen(cursorWorld.x, cursorWorld.y);
       const headRDecal = 58 * 0.15 * this.decalPpc;
       oppReady = this.characters.updateOpponent(state, decalDesk, this.worldToScreen, cursorDecal, this.animClock, safeDt, headRDecal, 9 * this.decalPpc);
-      if (oppReady) this.characters.drawOpponentParts(dctx, 'arms', this.animClock);
+      if (oppReady) {
+        this.withCardboard(dctx, { x: 0, y: 0, w: W, h: H }, 1, { margin: 3.5, rim: 2.5, thickness: 4 }, (l) => {
+          this.characters.drawOpponentParts(l, 'arms', this.animClock);
+        });
+      }
     }
     dctx.restore();
     w3.markDecalDirty();
@@ -629,7 +640,8 @@ export class Renderer implements ViewportCoordinateMapper {
       const cctx = w3.characterCtx;
       cctx.setTransform(1, 0, 0, 1, 0, 0);
       cctx.clearRect(0, 0, this.charTexW, this.charTexH);
-      const edgeY = this.charTexH - 2;
+      // 机の奥の縁をかすめる視線より下は机に隠れるので、そこを胴体の切れ目にする
+      const edgeY = Math.round(w3.characterEdgeRow()) + 6;
       const fake = {
         corners: [
           { x: -2000, y: edgeY + 400 },
@@ -665,6 +677,10 @@ export class Renderer implements ViewportCoordinateMapper {
         impact = Math.max(impact, Math.min(1, (Math.hypot(ef.vx, ef.vy) - 10) / 16));
         this.lastImpactSeen = ef.id;
       }
+    }
+    // 段ボールの相手に定規が当たった：茶色い紙片を散らす
+    for (const hit of w3.consumeCardboardHits()) {
+      this.particles.burstPaper(hit.x, hit.y, hit.kind === 'pierce' ? 1 : 0.5, 1.1);
     }
     w3.render({ impact: impact * 0.8 + (state.zeroG.shockwaveProgress >= 0 && state.zeroG.shockwaveProgress < 0.1 ? 1 : 0), slowMo: state.slowMo, dt: safeDt, floating: this.zeroGFloating });
   }
@@ -974,6 +990,54 @@ export class Renderer implements ViewportCoordinateMapper {
   private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, _stage: StageConfig): void {
     this.ensureBackdrop();
     if (this.backdropCanvas) ctx.drawImage(this.backdropCanvas, 0, 0, this.viewportW, this.viewportH);
+  }
+
+  private readonly cardboard = new CardboardCompositor();
+  private cbLayer: HTMLCanvasElement | null = null;
+  private cbOut: HTMLCanvasElement | null = null;
+
+  /**
+   * draw で描いた人物（腕・手・上半身）を「段ボールの切り抜き」にしてから ctx に重ねる。
+   * rect は ctx の現在の座標系での描画範囲、scale はその範囲を焼く解像度倍率。
+   */
+  private withCardboard(
+    ctx: CanvasRenderingContext2D,
+    rect: { x: number; y: number; w: number; h: number },
+    scale: number,
+    style: CardboardStyle,
+    draw: (layer: CanvasRenderingContext2D) => void
+  ): void {
+    const w = Math.max(1, Math.round(rect.w * scale));
+    const h = Math.max(1, Math.round(rect.h * scale));
+    const mk = (c: HTMLCanvasElement | null) => {
+      const cv = c ?? document.createElement('canvas');
+      if (cv.width !== w || cv.height !== h) {
+        cv.width = w;
+        cv.height = h;
+      }
+      return cv;
+    };
+    const layer = (this.cbLayer = mk(this.cbLayer));
+    const out = (this.cbOut = mk(this.cbOut));
+    const lctx = layer.getContext('2d');
+    const octx = out.getContext('2d');
+    // テスト用のモック canvas など、合成に必要な API が無い環境ではそのまま描く
+    if (!lctx || !octx || typeof lctx.setTransform !== 'function' || typeof octx.drawImage !== 'function') {
+      draw(ctx);
+      return;
+    }
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.clearRect(0, 0, w, h);
+    lctx.setTransform(scale, 0, 0, scale, -rect.x * scale, -rect.y * scale);
+    draw(lctx);
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.clearRect(0, 0, w, h);
+    this.cardboard.compose(octx, layer, {
+      margin: style.margin * scale,
+      rim: style.rim * scale,
+      thickness: style.thickness * scale
+    });
+    ctx.drawImage(out, rect.x, rect.y, rect.w, rect.h);
   }
 
   private ensureBackdrop(): void {
