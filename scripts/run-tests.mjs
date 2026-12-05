@@ -539,6 +539,60 @@ try {
     renderer.render(ws, 1 / 60);
   }
 
+  // V3.1 グラフィック強化：共通 FX モジュール（キャラリグ・パーティクル）とスローモーション
+  {
+    const { FaceRig, resolveCharacterStyle } = await vite.ssrLoadModule('/src/render/fx/CharacterRig.ts');
+    const { ParticleField } = await vite.ssrLoadModule('/src/render/fx/ParticleFx.ts');
+    const rig = new FaceRig();
+    let blinked = false;
+    let talked = false;
+    for (let f = 0; f < 60 * 8; f++) {
+      rig.update(1 / 60, { mood: null, speechText: 'ノート見せてくれたら手加減してやるよ', speechAgeSec: (f % 120) / 60, lookDir: { x: 1, y: 1 }, thinking: false }, 'calm');
+      if (rig.blink > 0.5) blinked = true;
+      if (rig.mouthOpen > 0.2) talked = true;
+    }
+    assert.ok(blinked, 'FaceRig: 自動でまばたきする');
+    assert.ok(talked, 'FaceRig: 発言テキストに合わせて口パクする');
+    rig.update(1 / 60, { mood: 'shock', speechText: null, speechAgeSec: -1, lookDir: null, thinking: false }, 'calm');
+    assert.equal(rig.mood, 'shock');
+    assert.ok(rig.startle > 0.9, '驚き表情でビクッと跳ねる');
+    const kenta = resolveCharacterStyle('npc_rookie', 'balanced', { bgHex: '#3b82f6', hairHex: '#4b3621', expression: 'grin' });
+    const rep = resolveCharacterStyle('npc_class_rep', 'fortress', { bgHex: '#10b981', hairHex: '#1e293b', hasGlasses: true, expression: 'calm' });
+    assert.notEqual(kenta.hair, rep.hair, '性格ごとに髪型が違う');
+    assert.notEqual(rep.glasses, 'none', '委員長はメガネ');
+    const field = new ParticleField(64, 1);
+    for (let i = 0; i < 20; i++) field.burstImpact(100, 100, 1, 1);
+    assert.ok(field.activeCount <= 64, 'パーティクルは上限数を超えない');
+    for (let i = 0; i < 400; i++) field.update(1 / 60);
+    assert.equal(field.activeCount, 0, 'パーティクルは寿命で消える');
+
+    // 決着でスローモーションが発動し、その後リザルトへ進む
+    const svm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), new RulePresetRepository(), sound, gifExporter);
+    svm.onUiAction({ type: 'CLOSE_MODAL' });
+    svm.startSoloBattle(1, 4242);
+    svm.onUiAction({ type: 'CLOSE_MODAL' });
+    for (const r of svm['physicsWorld'].rulers) {
+      if (r.owner !== 'P1') {
+        r.body.position.set(0, svm['stageConfig'].deskHeight * 0.5 + 6, -3);
+        r.isFallen = true;
+      }
+    }
+    svm['turnPhase'] = 'SIMULATING';
+    let sawSlow = false;
+    let reachedResult = false;
+    for (let f = 0; f < 240; f++) {
+      const st = svm.update(1 / 60);
+      if (st.slowMo > 0.5) sawSlow = true;
+      renderer.render(st, 1 / 60);
+      if (st.turnPhase === 'MATCH_RESULT') {
+        reachedResult = true;
+        break;
+      }
+    }
+    assert.ok(sawSlow, '決着の瞬間にスローモーション');
+    assert.ok(reachedResult, 'スローモーション後にリザルトへ進む');
+  }
+
   console.log(`ALL V3.0 ZERO-G & KING'S GUARD + V2.7 SERIES FOUNDATION TESTS PASSED! (Settle frames: ${framesUntilAim})`);
 } finally {
   await vite.close();

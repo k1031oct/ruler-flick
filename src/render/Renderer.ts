@@ -15,13 +15,15 @@ import type {
   RulerRenderState
 } from '../viewmodel/GameBattleUiState';
 import { ResearchOverlay } from './ResearchOverlay';
+import { CharacterDirector } from './CharacterDirector';
+import { ParticleField } from './fx/ParticleFx';
+import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
+import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
 import {
   drawDustMotes,
   drawGravityShockwave,
   drawKingCrown,
   drawKingEraserBody,
-  drawOpponentLookingDown,
-  drawPlayerSleeves,
   drawSpeechBubble,
   drawZeroGBarrier,
   drawZeroGSpaceGrid,
@@ -65,6 +67,17 @@ export class Renderer implements ViewportCoordinateMapper {
   private animClock = 0;
   /** 【V3.0】無重力中の浮遊ボブ描画用 */
   private zeroGFloating = false;
+
+  // ---- グラフィック強化（シリーズ共通 FX） ----
+  private backdropCanvas: HTMLCanvasElement | null = null;
+  private backdropKey = '';
+  private readonly particles = new ParticleField(420, 20261205);
+  private readonly wipe = new ChalkWipeTransition();
+  private readonly characters = new CharacterDirector();
+  private lastSeenEffectId = -1;
+  private readonly fallBurstIds = new Set<string>();
+  private prevPhase: GameBattleUiState['turnPhase'] | null = null;
+  private prevStageKey = '';
 
   private uiHitRegions: UiHitRegion[] = [];
   private hasActiveModal = false;
@@ -117,6 +130,7 @@ export class Renderer implements ViewportCoordinateMapper {
     this.canvas.width = Math.floor(rawW * this.dpr);
     this.canvas.height = Math.floor(rawH * this.dpr);
     this.cachedGridUid = -1;
+    this.backdropKey = '';
   }
 
   public screenToWorld(clientX: number, clientY: number): Vec2 {
@@ -182,12 +196,16 @@ export class Renderer implements ViewportCoordinateMapper {
     this.boardRotRad = state.boardRotationRad;
 
     const ctx = this.ctx;
+    ctx.imageSmoothingEnabled = true;
+    (ctx as CanvasRenderingContext2D & { imageSmoothingQuality?: string }).imageSmoothingQuality = 'high';
     const marginScaleX = (this.viewportW * 0.84) / state.stageConfig.deskWidth;
     const marginScaleY = ((this.viewportH - 108) * 0.80) / state.stageConfig.deskHeight;
     this.pxPerCm = Math.max(4, Math.min(marginScaleX, marginScaleY));
     this.centerX = this.viewportW * 0.5 + state.cameraShake.offsetX;
     this.centerY =
       (state.route === 'HOME' ? this.viewportH * 0.49 : this.viewportH * 0.52) + state.cameraShake.offsetY;
+
+    this.trackTransitions(state, safeDt);
 
     if (this.cachedGridUid !== state.packetGrid.uid || !this.deskSurfaceCanvas) {
       this.bakeDeskSurface(state.stageConfig, state.packetGrid);
@@ -238,19 +256,17 @@ export class Renderer implements ViewportCoordinateMapper {
     drawZeroGBarrier(ctx, deskFrame, state.zeroG, this.animClock, 2.2);
     const showPeople = state.route === 'BATTLE' && !state.isVersusMode && !state.isBattleRoyale && state.opponentNpc !== null;
     let opponentHead: { headCenter: Vec2; headRadius: number } | null = null;
+    const cursorScreen = state.cursorState.isCpuVirtualCap
+      ? this.worldToScreen(state.cursorState.worldPos.x, state.cursorState.worldPos.y)
+      : { x: state.cursorState.screenPos.x / this.uiScale, y: state.cursorState.screenPos.y / this.uiScale };
     if (showPeople && state.opponentNpc) {
-      opponentHead = drawOpponentLookingDown(
-        ctx,
-        deskFrame,
-        state.opponentNpc.avatar,
-        state.liveSpeech?.mood ?? null,
-        this.animClock,
-        state.turnPhase === 'CPU_THINKING' || state.turnPhase === 'CPU_CHARGING'
-      );
+      this.characters.tick(state, safeDt);
+      opponentHead = this.characters.drawOpponent(ctx, state, deskFrame, this.worldToScreen, cursorScreen, this.animClock, safeDt);
     }
 
     // 5. エフェクト背面（エアトレイル・負圧リング・コンパス引っ掻き傷・粉煙）
     this.drawEffects(ctx, state, 'under');
+    this.particles.draw(ctx, 'under');
     if (!state.zeroG.active) drawDustMotes(ctx, state.dustMotes, this.worldToScreen, this.pxPerCm);
 
     // 6. Zソート済みの定規＆立体障害物
@@ -261,6 +277,8 @@ export class Renderer implements ViewportCoordinateMapper {
     for (const r of projectedRulers) {
       if (r.position3D.z < -0.25) continue;
       if (r.isKing) {
+        const cp = this.rulerScreenPos(r);
+        drawGlow(ctx, cp.x, cp.y - r.spec.width * this.pxPerCm * 0.6, r.spec.width * this.pxPerCm * 1.4, r.kingDanger > 0.45 ? '224, 90, 71' : '242, 183, 5', 0.12 + r.kingDanger * 0.25);
         drawKingCrown(ctx, this.rulerScreenPos(r), r, this.pxPerCm, this.animClock);
       } else if (r.isControlled && state.matchRule === 'KINGS_GUARD') {
         const p = this.rulerScreenPos(r);
@@ -276,8 +294,9 @@ export class Renderer implements ViewportCoordinateMapper {
       }
     }
 
-    // 7. エフェクト前面（衝突火花・水飛沫・静電気放電稲妻）
+    // 7. エフェクト前面（衝突火花・水飛沫・静電気放電稲妻）＋ 粉パーティクルの破片・火花
     this.drawEffects(ctx, state, 'over');
+    this.particles.draw(ctx, 'over');
     drawGravityShockwave(
       ctx,
       deskFrame.center,
@@ -287,7 +306,11 @@ export class Renderer implements ViewportCoordinateMapper {
 
     // 7.5 【V3.0】手前のプレイヤーの手元・袖 ＆ 対戦相手のライブ発言
     if (showPeople) {
-      drawPlayerSleeves(ctx, deskFrame, this.animClock, this.viewportH);
+      this.characters.drawPlayer(ctx, state, deskFrame, this.viewportH, this.worldToScreen, cursorScreen, this.animClock, safeDt);
+    }
+    // 7.8 決着スローモーション（周辺減光＋集中線＋映画帯）
+    if (state.slowMo > 0.01) {
+      drawSlowMoOverlay(ctx, this.viewportW, this.viewportH, state.slowMo, this.slowMoFocus(state), this.animClock);
     }
     if (opponentHead && state.liveSpeech && state.activeModal === 'NONE') {
       drawSpeechBubble(ctx, opponentHead.headCenter, opponentHead.headRadius, state.liveSpeech, this.viewportW);
@@ -365,10 +388,96 @@ export class Renderer implements ViewportCoordinateMapper {
       SeriesShell.drawChalkToast(ctx, this.viewportW, state.statusToast.text, state.statusToast.ageSec);
     }
 
+    // 12.5 勝利の紙吹雪（リザルトの上に舞う）＆ 画面切替の黒板消しワイプ
+    this.particles.draw(ctx, 'confetti');
+    this.wipe.draw(ctx, this.viewportW, this.viewportH, SERIES_COLORS.bgPrimary);
+
     // 13. 最前面：立体シェーディング六角鉛筆 / カオス弾き棒 ＋ キャップカーソル
     this.drawPencilCapCursor(ctx, state.cursorState, state.activeModal !== 'NONE');
 
     ctx.restore();
+  }
+
+  // =========================================================================
+  // 【グラフィック強化】演出トリガー（衝突粉・落下煙・紙吹雪・画面切替ワイプ）
+  // =========================================================================
+
+  private trackTransitions(state: GameBattleUiState, dt: number): void {
+    // スローモーション中は粉も一緒にゆっくり
+    this.particles.update(dt * (1 - 0.68 * state.slowMo));
+    this.wipe.update(dt);
+
+    const stageKey = `${state.route}|${state.stageIndex}|${state.stageConfig.title}|${state.isVersusMode}|${state.isBattleRoyale}`;
+    if (this.prevStageKey && stageKey !== this.prevStageKey) {
+      this.wipe.start();
+      this.particles.clear();
+      this.characters.reset();
+      this.fallBurstIds.clear();
+    }
+    this.prevStageKey = stageKey;
+
+    const scale = Math.max(0.6, Math.min(1.6, this.pxPerCm / 10));
+    const dustRgb =
+      state.stageConfig.theme === 'steel' || state.stageConfig.theme === 'lab' ? '226, 236, 244' : '250, 236, 210';
+
+    // 新しく発生した衝突火花 → 位置ごとにまとめて粉煙バースト
+    let maxId = this.lastSeenEffectId;
+    const impacts = new Map<string, { x: number; y: number; k: number }>();
+    for (const ef of state.effects) {
+      if (ef.id <= this.lastSeenEffectId) continue;
+      maxId = Math.max(maxId, ef.id);
+      if (ef.kind !== 'hit_spark') continue;
+      const key = `${ef.x.toFixed(1)},${ef.y.toFixed(1)}`;
+      const k = Math.max(0, Math.min(1, (Math.hypot(ef.vx, ef.vy) - 10) / 16));
+      const prev = impacts.get(key);
+      if (!prev || prev.k < k) impacts.set(key, { x: ef.x, y: ef.y, k });
+    }
+    this.lastSeenEffectId = maxId;
+    if (state.route === 'BATTLE' || state.route === 'HOME') {
+      for (const imp of impacts.values()) {
+        const p = this.worldToScreen(imp.x, imp.y);
+        this.particles.burstImpact(p.x, p.y, imp.k, scale, dustRgb);
+      }
+    }
+
+    // 机から落ちた駒 → 大きな粉けむり
+    for (const r of state.rulers) {
+      if (r.fallAnimProgress > 0 && !this.fallBurstIds.has(r.id)) {
+        this.fallBurstIds.add(r.id);
+        if (state.route === 'BATTLE') {
+          const p = this.worldToScreen(r.position3D.x, r.position3D.y);
+          this.particles.burstFall(p.x, p.y, scale);
+        }
+      } else if (r.fallAnimProgress === 0 && this.fallBurstIds.has(r.id)) {
+        this.fallBurstIds.delete(r.id);
+      }
+    }
+
+    // 決着 → 勝者がいれば紙吹雪（クラッカー2発＋上から降る）
+    if (state.turnPhase !== this.prevPhase) {
+      if (state.turnPhase === 'MATCH_RESULT' && state.route === 'BATTLE') {
+        const humanWon = state.isBattleRoyale
+          ? state.royalPlacement === 1
+          : state.isVersusMode
+            ? state.matchWinner !== null
+            : state.matchWinner === 'P1';
+        if (humanWon) {
+          this.particles.popConfetti(this.viewportW * 0.12, this.viewportH + 10, 55);
+          this.particles.popConfetti(this.viewportW * 0.88, this.viewportH + 10, 55);
+          this.particles.rainConfetti(this.viewportW, 70);
+        }
+      }
+      this.prevPhase = state.turnPhase;
+    }
+  }
+
+  /** スローモーションの集中線の中心（落ちていく駒） */
+  private slowMoFocus(state: GameBattleUiState): Vec2 | null {
+    let best: RulerRenderState | null = null;
+    for (const r of state.rulers) {
+      if (r.fallAnimProgress > 0 && (!best || r.fallAnimProgress > best.fallAnimProgress)) best = r;
+    }
+    return best ? this.worldToScreen(best.position3D.x, best.position3D.y) : null;
   }
 
   private computeDeskScreenFrame(stage: StageConfig): DeskScreenFrame {
@@ -428,10 +537,14 @@ export class Renderer implements ViewportCoordinateMapper {
   private bakeDeskSurface(stage: StageConfig, grid: SpatialPacketGrid): void {
     const wPx = Math.max(64, Math.round(stage.deskWidth * this.pxPerCm));
     const hPx = Math.max(64, Math.round(stage.deskHeight * this.pxPerCm));
+    // 【高精細化】Retina / 高DPI 画面ではデバイス解像度で焼き込み、拡大ボケを防ぐ
+    const bakeScale = Math.max(1, Math.min(2.5, this.dpr * this.uiScale));
     const off = document.createElement('canvas');
-    off.width = wPx;
-    off.height = hPx;
+    off.width = Math.round(wPx * bakeScale);
+    off.height = Math.round(hPx * bakeScale);
     const octx = off.getContext('2d')!;
+    octx.scale(bakeScale, bakeScale);
+    const seed = Math.round(stage.deskWidth * 131 + stage.deskHeight * 17 + stage.title.length * 7);
 
     const grad = octx.createLinearGradient(0, 0, wPx, hPx);
     if (stage.theme === 'steel') {
@@ -483,18 +596,14 @@ export class Renderer implements ViewportCoordinateMapper {
         octx.stroke();
       }
     } else {
-      for (let i = 0; i < 64; i++) {
-        const yBase = (i / 64) * hPx;
-        octx.strokeStyle = i % 2 === 0 ? 'rgba(92, 54, 22, 0.12)' : 'rgba(255, 232, 195, 0.08)';
-        octx.lineWidth = 1 + (i % 3);
-        octx.beginPath();
-        for (let x = 0; x <= wPx; x += 18) {
-          const wave = Math.sin(x * 0.012 + i * 0.9) * 4.5;
-          if (x === 0) octx.moveTo(x, yBase + wave);
-          else octx.lineTo(x, yBase + wave);
-        }
-        octx.stroke();
-      }
+      // 木目天板（板目・節・導管・継ぎ目・ツヤ）
+      const tones = stage.theme === 'window' ? WOOD_TONES.honey : stage.theme === 'sunbeam' ? WOOD_TONES.sunbeam : WOOD_TONES.classic;
+      bakeWoodSurface(octx, wPx, hPx, this.pxPerCm, seed, tones);
+    }
+    if (stage.theme === 'steel') {
+      bakeMetalHairline(octx, wPx, hPx, seed);
+    } else if (stage.theme === 'lab') {
+      sprinkleGrain(octx, wPx, hPx, seed, 0.002, 'rgba(180, 230, 240, 0.12)', 'rgba(0, 0, 0, 0.25)', 1.2);
     }
 
     // 薬品粘着・ワックスツヤ・きな粉(1)/チョーク粉(2)だまりの焼き込み
@@ -516,9 +625,15 @@ export class Renderer implements ViewportCoordinateMapper {
         const powKind = grid.powderMask[idx];
         if (powKind > 0) {
           const isChalk = powKind === 2;
-          octx.fillStyle = isChalk ? 'rgba(252, 236, 242, 0.44)' : 'rgba(226, 186, 92, 0.48)';
+          // 粉だまり：低いアルファの大きな円を重ねて、縁がふわっと消える粉の山にする
+          const jx = Math.sin(r * 12.9898 + c * 78.233) * cellW * 0.6;
+          const jy = Math.cos(r * 39.346 + c * 11.135) * cellH * 0.6;
+          octx.fillStyle = isChalk ? 'rgba(252, 240, 244, 0.13)' : 'rgba(226, 186, 92, 0.15)';
           octx.beginPath();
-          octx.arc(px + cellW, py + cellH, cellW * 1.8, 0, Math.PI * 2);
+          octx.arc(px + cellW + jx, py + cellH + jy, cellW * 2.7, 0, Math.PI * 2);
+          octx.fill();
+          octx.beginPath();
+          octx.arc(px + cellW - jy * 0.5, py + cellH + jx * 0.5, cellW * 1.5, 0, Math.PI * 2);
           octx.fill();
 
           if ((r * 13 + c * 29) % 7 === 0) {
@@ -611,38 +726,18 @@ export class Renderer implements ViewportCoordinateMapper {
    * シリーズ統一「深緑の黒板スレート (#1B2A24)」バックドロップ（黒板消し跡＆微細方眼チョークライン）
    */
   private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, _stage: StageConfig): void {
-    const bgGrad = ctx.createRadialGradient(
-      this.viewportW * 0.5,
-      this.viewportH * 0.5,
-      60,
-      this.viewportW * 0.5,
-      this.viewportH * 0.5,
-      Math.max(this.viewportW, this.viewportH) * 0.78
-    );
-    bgGrad.addColorStop(0, '#21332C');
-    bgGrad.addColorStop(0.55, SERIES_COLORS.bgPrimary);
-    bgGrad.addColorStop(1, '#121D19');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, this.viewportW, this.viewportH);
-
-    // うっすらとした物理観測計器チョーク目盛りグリッド
-    ctx.save();
-    ctx.strokeStyle = 'rgba(244, 241, 234, 0.035)';
-    ctx.lineWidth = 1;
-    const step = 48;
-    for (let x = 0; x < this.viewportW; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, this.viewportH);
-      ctx.stroke();
+    // 黒板スレートは解像度ごとに1回だけ焼き込み、毎フレームは drawImage のみ
+    const bakeScale = Math.min(2, this.dpr * this.uiScale);
+    const key = `${Math.round(this.viewportW)}x${Math.round(this.viewportH)}@${bakeScale.toFixed(2)}`;
+    if (!this.backdropCanvas || this.backdropKey !== key) {
+      this.backdropCanvas = bakeChalkboardBackdrop(this.viewportW, this.viewportH, bakeScale, 7, {
+        center: '#22352D',
+        base: SERIES_COLORS.bgPrimary,
+        edge: '#111B17'
+      });
+      this.backdropKey = key;
     }
-    for (let y = 0; y < this.viewportH; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(this.viewportW, y);
-      ctx.stroke();
-    }
-    ctx.restore();
+    ctx.drawImage(this.backdropCanvas, 0, 0, this.viewportW, this.viewportH);
   }
 
   private drawDeskBody(ctx: CanvasRenderingContext2D, stage: StageConfig): void {
@@ -661,17 +756,44 @@ export class Renderer implements ViewportCoordinateMapper {
     ctx.fill();
     ctx.shadowColor = 'transparent';
 
+    // 天板の木口（手前側の厚み）
+    const isMetalDesk = stage.theme === 'steel' || stage.theme === 'lab';
+    const edgeG = ctx.createLinearGradient(0, hPx * 0.5 - 4, 0, hPx * 0.5 + 9);
+    edgeG.addColorStop(0, isMetalDesk ? '#8d97a6' : '#8a5a2e');
+    edgeG.addColorStop(1, isMetalDesk ? '#4a525e' : '#4a2c12');
+    ctx.fillStyle = edgeG;
+    this.roundRectPath(ctx, -wPx * 0.5, -hPx * 0.5 + 4, wPx, hPx + 5, 10);
+    ctx.fill();
+
     ctx.save();
     this.roundRectPath(ctx, -wPx * 0.5, -hPx * 0.5, wPx, hPx, 10);
     ctx.clip();
     if (this.deskSurfaceCanvas) {
       ctx.drawImage(this.deskSurfaceCanvas, -wPx * 0.5, -hPx * 0.5, wPx, hPx);
     }
+    // 縁の陰り（アンビエントオクルージョン）と教室の窓からの斜光
+    ctx.strokeStyle = 'rgba(30, 14, 2, 0.16)';
+    ctx.lineWidth = 22;
+    this.roundRectPath(ctx, -wPx * 0.5, -hPx * 0.5, wPx, hPx, 10);
+    ctx.stroke();
+    const lightG = ctx.createLinearGradient(-wPx * 0.5, -hPx * 0.5, wPx * 0.2, hPx * 0.5);
+    lightG.addColorStop(0, 'rgba(255, 250, 235, 0.10)');
+    lightG.addColorStop(0.5, 'rgba(255, 250, 235, 0)');
+    lightG.addColorStop(1, 'rgba(0, 0, 0, 0.06)');
+    ctx.fillStyle = lightG;
+    ctx.fillRect(-wPx * 0.5, -hPx * 0.5, wPx, hPx);
     ctx.restore();
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    // 面取りのハイライト（上辺は明るく、下辺は暗く）
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
     ctx.lineWidth = 1.6;
     this.roundRectPath(ctx, -wPx * 0.5, -hPx * 0.5, wPx, hPx, 10);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 244, 220, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-wPx * 0.5 + 12, -hPx * 0.5 + 2);
+    ctx.lineTo(wPx * 0.5 - 12, -hPx * 0.5 + 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -949,6 +1071,22 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.restore();
     }
 
+    // 【質感】画面下方向に見える定規の側面（厚み）
+    if (fallAnimProgress < 0.6) {
+      const rot = -rotation3D.yaw - this.boardRotRad + fallAnimProgress * 0.85;
+      const sx = perspScale * Math.max(0.55, Math.cos(rotation3D.pitch * 0.8));
+      const sy = perspScale * Math.max(0.55, Math.cos(rotation3D.roll * 0.8));
+      const t = Math.min(6, Math.max(1.6, spec.thickness * this.pxPerCm * 0.9));
+      ctx.save();
+      ctx.translate((t * Math.sin(rot)) / sx, (t * Math.cos(rot)) / sy);
+      this.traceBentPolygonPath(ctx, spec.localPolygon, bendState.bendDirLocal, bendState.bendRatio, spec.maxBendVisual);
+      ctx.fillStyle = spec.palette.strokeColor;
+      ctx.fill();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+      ctx.fill();
+      ctx.restore();
+    }
+
     if (spec.palette.pattern === 'holo') {
       const halfW = spec.length * 0.5 * this.pxPerCm;
       const hGrad = ctx.createLinearGradient(-halfW, -16, halfW, 16);
@@ -1039,6 +1177,27 @@ export class Renderer implements ViewportCoordinateMapper {
 
     if (spec.shapeKind !== 'shard' && spec.id !== 'kojien_bookmark') {
       this.drawRulerScaleTicks(ctx, ruler);
+    }
+
+    // 【質感】ツヤ：斜めの鏡面ハイライト帯（駒の向きで位置がずれてキラッと光る）
+    {
+      const glint = Math.sin(rotation3D.yaw * 1.7 + this.boardRotRad) * 0.22;
+      const boost = Math.min(0.18, ruler.speed * 0.01);
+      const gg = ctx.createLinearGradient(-halfW, -halfH * 3, halfW, halfH * 3);
+      const c = 0.5 + glint;
+      gg.addColorStop(0, 'rgba(255,255,255,0)');
+      gg.addColorStop(Math.max(0, c - 0.09), 'rgba(255,255,255,0)');
+      gg.addColorStop(c, `rgba(255,255,255,${0.26 + boost})`);
+      gg.addColorStop(Math.min(1, c + 0.03), `rgba(255,255,255,${0.12 + boost})`);
+      gg.addColorStop(Math.min(1, c + 0.1), 'rgba(255,255,255,0)');
+      gg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = gg;
+      ctx.fillRect(-halfW - 4, -halfH - 4, halfW * 2 + 8, halfH * 2 + 8);
+      // 上辺の細いエッジハイライト／下辺の陰り
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(-halfW, -halfH, halfW * 2, Math.max(1, halfH * 0.12));
+      ctx.fillStyle = 'rgba(0,0,0,0.10)';
+      ctx.fillRect(-halfW, halfH - Math.max(1, halfH * 0.14), halfW * 2, Math.max(1, halfH * 0.14));
     }
     ctx.restore();
 
@@ -1269,6 +1428,16 @@ export class Renderer implements ViewportCoordinateMapper {
       const t = ef.age / ef.maxAge;
       const scr = this.worldToScreen(ef.x, ef.y);
 
+      if (layer === 'over' && (ef.kind === 'hit_spark' || ef.kind === 'electro_zap') && t < 0.6) {
+        drawGlow(
+          ctx,
+          scr.x,
+          scr.y,
+          (ef.kind === 'hit_spark' ? 2.2 : 3) * this.pxPerCm,
+          ef.kind === 'hit_spark' ? '255, 226, 150' : '120, 220, 255',
+          0.07 * (1 - t / 0.6)
+        );
+      }
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - t);
       if (ef.kind === 'snap_ring') {

@@ -263,6 +263,8 @@ export interface GameBattleUiState {
   readonly rulers: ReadonlyArray<RulerRenderState>;
   readonly cursorState: PencilCursorRenderState;
   readonly effects: ReadonlyArray<VisualEffectItem>;
+  /** 決着スローモーションの強さ (0..1)。演出用 */
+  readonly slowMo: number;
   readonly bannerProgress: number;
 
   // ---- V3.0 ZERO-G & KING'S GUARD ----
