@@ -68,6 +68,10 @@ interface MutableEffect {
 /**
  * Master V2.0 ルート ViewModel (MVVM + Repository / 完全決定論的物理統合)
  */
+/** 決着スローモーションの長さ（実時間秒）と減速の深さ（0.68 → 0.32倍速） */
+const SLOW_MO_DURATION_SEC = 0.9;
+const SLOW_MO_DEPTH = 0.68;
+
 export class GameBattleViewModel {
   private route: ScreenRoute = 'HOME';
   private activeModal: ActiveModal = 'NONE';
@@ -116,6 +120,9 @@ export class GameBattleViewModel {
 
   private hitStopRemainingMs = 0;
   private shakeIntensity = 0;
+  /** 決着の瞬間のスローモーション残り秒（実時間） */
+  private slowMoSec = 0;
+  private slowMoAmount = 0;
   private shakePhase = 0;
 
   private pointerWorld: Vec2 = { x: 0, y: -12 };
@@ -212,6 +219,8 @@ export class GameBattleViewModel {
    * ホーム画面：マイセットの 2.5D ライブプレビュー＆試し弾きデスクを構築する
    */
   public enterHomeSandbox(): void {
+    this.slowMoSec = 0;
+    this.slowMoAmount = 0;
     this.route = 'HOME';
     this.isVersusMode = false;
     this.isBattleRoyale = false;
@@ -349,6 +358,8 @@ export class GameBattleViewModel {
   }
 
   private initRoundOrDraft(): void {
+    this.slowMoSec = 0;
+    this.slowMoAmount = 0;
     const p1Loadout = this.progressRepo.getActiveLoadout();
     this.matchWinner = null;
     this.turnCounter = 0;
@@ -1406,7 +1417,7 @@ export class GameBattleViewModel {
   // =========================================================================
 
   public update(dtSec: number): GameBattleUiState {
-    const dt = Math.min(0.05, Math.max(0.001, dtSec));
+    let dt = Math.min(0.05, Math.max(0.001, dtSec));
     this.shakePhase += dt * 48.0;
     this.shakeIntensity *= Math.exp(-10.0 * dt);
     this.lastPointDelta.ageSec += dt;
@@ -1484,6 +1495,15 @@ export class GameBattleViewModel {
       this.hitStopRemainingMs = Math.max(0, this.hitStopRemainingMs - dt * 1000);
       this.updateEffects(dt * 0.25);
       return this.buildUiState();
+    }
+
+    // 決着の瞬間のスローモーション（物理は固定ステップなので、進める時間を縮めるだけで決定論は保たれる）
+    if (this.slowMoSec > 0) {
+      this.slowMoSec = Math.max(0, this.slowMoSec - dt);
+      this.slowMoAmount = Math.min(1, this.slowMoSec / 0.25);
+      dt *= 1 - SLOW_MO_DEPTH * this.slowMoAmount;
+    } else {
+      this.slowMoAmount = 0;
     }
 
     const isHumanAim = this.turnPhase === 'AIM' || this.turnPhase === 'CHARGING';
@@ -1661,6 +1681,7 @@ export class GameBattleViewModel {
         if (shouldEndMatch) {
           this.turnPhase = 'ROUND_FALLING';
           this.phaseTimerSec = 0;
+          this.slowMoSec = SLOW_MO_DURATION_SEC;
           this.soundEngine.updateSlide(0, 0);
           if (!this.isBattleRoyale) {
             this.soundEngine.playFall();
@@ -2458,6 +2479,7 @@ export class GameBattleViewModel {
         capSpec: cursorCapSpec
       },
       effects: this.effects as ReadonlyArray<VisualEffectItem>,
+      slowMo: this.slowMoAmount,
       bannerProgress: this.turnPhase === 'MATCH_RESULT' ? Math.min(1, this.phaseTimerSec / 0.35) : 0,
 
       matchRule: this.route === 'BATTLE' && this.isKingsGuard() ? 'KINGS_GUARD' : 'STANDARD',

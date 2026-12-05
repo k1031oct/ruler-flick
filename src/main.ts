@@ -40,6 +40,7 @@ function bootstrap(): void {
   // 開発サーバー時のみ：自動テスト・検証用に ViewModel を公開（本番ビルドでは除去される）
   if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
     (window as unknown as { __rulerFlickVm?: GameBattleViewModel }).__rulerFlickVm = viewModel;
+    (window as unknown as { __rulerFlickRenderer?: Renderer }).__rulerFlickRenderer = renderer;
   }
 
   // URL パラメータ (?replay=...) による神プレイ共有再生の自動起動チェック

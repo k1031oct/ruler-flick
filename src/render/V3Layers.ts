@@ -1,5 +1,18 @@
 import type { Vec2 } from '../data/StationeryCatalog';
 import { chalkRoundRect, SERIES_COLORS, SERIES_FONTS } from '../ui/SeriesShell';
+import {
+  drawFace,
+  drawHairBack,
+  drawHairFront,
+  drawHand,
+  drawHeadwear,
+  drawTorso,
+  shadeHex as shade,
+  uniformColors,
+  type CharacterStyle,
+  type FaceRig,
+  type HandPose
+} from './fx/CharacterRig';
 import type {
   DustMoteRenderState,
   LiveSpeechState,
@@ -295,197 +308,218 @@ export function drawKingCrown(ctx: CanvasRenderingContext2D, scr: Vec2, ruler: R
 // ソロ対戦：机を挟んだ人物の映り込み ＆ ライブ発言
 // ---------------------------------------------------------------------------
 
-function moodFace(mood: LiveSpeechState['mood'] | null, base: AvatarLike['expression']): 'happy' | 'shock' | 'panic' | 'smug' | 'calm' {
-  if (mood) return mood;
-  if (base === 'grin') return 'smug';
-  if (base === 'stern' || base === 'focus') return 'calm';
-  return 'calm';
+// ---------------------------------------------------------------------------
+// 人物の配置計算（手の追従ターゲットを Renderer 側で HandRig に渡すため分離）
+// ---------------------------------------------------------------------------
+
+export interface OpponentAnchors {
+  readonly headCx: number;
+  readonly headCy: number;
+  readonly headR: number;
+  readonly shoulderY: number;
+  readonly edgeY: number;
+  /** 机の縁に置いた左右の手の定位置 */
+  readonly restHands: readonly [Vec2, Vec2];
+  /** 左右の肩（腕の付け根） */
+  readonly shoulders: readonly [Vec2, Vec2];
 }
 
-/**
- * 机の奥（対面）から見下ろしている対戦相手の上半身・腕・表情を描く。
- * 頭と肩は机の奥側の縁より向こう、両腕は机の縁に乗せている。
- */
-export function drawOpponentLookingDown(
-  ctx: CanvasRenderingContext2D,
-  desk: DeskScreenFrame,
-  avatar: AvatarLike,
-  mood: LiveSpeechState['mood'] | null,
-  clock: number,
-  isThinking: boolean
-): { headCenter: Vec2; headRadius: number } {
+export function computeOpponentAnchors(desk: DeskScreenFrame, sway: number): OpponentAnchors {
   const topLeft = desk.corners[3];
   const topRight = desk.corners[2];
   const edgeMidX = (topLeft.x + topRight.x) * 0.5;
   const edgeY = Math.min(topLeft.y, topRight.y);
   const deskW = Math.abs(topRight.x - topLeft.x);
   const headR = Math.max(26, Math.min(58, deskW * 0.07));
-  const sway = Math.sin(clock * 1.3) * 3 + (isThinking ? Math.sin(clock * 5) * 2 : 0);
   const shoulderY = edgeY + headR * 0.15;
   const headCx = edgeMidX + sway;
   // 上部HUD（高さ約52px）に顔が隠れないよう、机に身を乗り出す位置まで下げる
-  const headCy = Math.max(shoulderY - headR * 0.95, 58 + headR * 0.92);
-  const face = moodFace(mood, avatar.expression);
+  const headCy = Math.max(shoulderY - headR * 0.95, 58 + headR * 1.02);
+  const handY = edgeY + headR * 0.55;
+  return {
+    headCx,
+    headCy,
+    headR,
+    shoulderY,
+    edgeY,
+    restHands: [
+      { x: headCx - headR * 1.15, y: handY },
+      { x: headCx + headR * 1.15, y: handY }
+    ],
+    shoulders: [
+      { x: headCx - headR * 2.0, y: shoulderY + headR * 0.1 },
+      { x: headCx + headR * 2.0, y: shoulderY + headR * 0.1 }
+    ]
+  };
+}
+
+export interface PersonPose {
+  readonly hands: readonly [Vec2, Vec2];
+  readonly poses: readonly [HandPose, HandPose];
+  /** 0..1 指の溜め */
+  readonly curl: number;
+  /** 0..1 負けてうなだれる */
+  readonly slump: number;
+  /** 0..1 勝って身を乗り出す */
+  readonly cheer: number;
+}
+
+function drawArm(ctx: CanvasRenderingContext2D, pts: ReadonlyArray<Vec2>, width: number, sleeve: string, cuff: string): void {
+  const path = (): void => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  };
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+  ctx.lineWidth = width + 3;
+  path();
+  ctx.stroke();
+  ctx.strokeStyle = sleeve;
+  ctx.lineWidth = width;
+  path();
+  ctx.stroke();
+  // 袖のシワ（布のハイライト）
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = Math.max(1, width * 0.3);
+  path();
+  ctx.stroke();
+  // 袖口
+  const to = pts[pts.length - 1];
+  const from = pts[pts.length - 2];
+  const ang = Math.atan2(to.y - from.y, to.x - from.x);
+  ctx.strokeStyle = cuff;
+  ctx.lineWidth = width * 0.98;
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  ctx.moveTo(to.x - Math.cos(ang) * width * 0.24, to.y - Math.sin(ang) * width * 0.24);
+  ctx.lineTo(to.x - Math.cos(ang) * width * 0.04, to.y - Math.sin(ang) * width * 0.04);
+  ctx.stroke();
+  ctx.lineCap = 'round';
+}
+
+/**
+ * 机の奥（対面）から見下ろしている対戦相手の上半身・腕・表情を描く。
+ * 頭と肩は机の奥側の縁より向こう、両腕は机の縁に乗せている（弾く時は手を伸ばす）。
+ */
+export function drawOpponentLookingDown(
+  ctx: CanvasRenderingContext2D,
+  anchors: OpponentAnchors,
+  style: CharacterStyle,
+  rig: FaceRig,
+  pose: PersonPose,
+  clock: number
+): { headCenter: Vec2; headRadius: number } {
+  const { headR, shoulderY, edgeY } = anchors;
+  const breathe = rig.breathe();
+  const startleJump = rig.startle * headR * 0.18;
+  const headCx = anchors.headCx;
+  const headCy = anchors.headCy - breathe * headR * 0.03 - startleJump + pose.slump * headR * 0.22 - pose.cheer * headR * 0.08;
+  const col = uniformColors(style.uniform);
 
   ctx.save();
   // 机の表面に落ちる人物の影（見下ろしの映り込み）
   const shadowG = ctx.createRadialGradient(headCx, edgeY + headR * 0.4, 4, headCx, edgeY + headR * 0.4, headR * 3.4);
-  shadowG.addColorStop(0, 'rgba(0,0,0,0.28)');
+  shadowG.addColorStop(0, 'rgba(0,0,0,0.30)');
   shadowG.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = shadowG;
   ctx.fillRect(headCx - headR * 3.4, edgeY, headR * 6.8, headR * 2.6);
 
-  // 胴体（制服：学ランのダークネイビー＋キャラ色のアクセント）
-  ctx.fillStyle = '#1f2a44';
+  // 胴体（机の奥の縁から先は机に隠れる）
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(headCx - headR * 2.1, shoulderY + headR * 0.3);
-  ctx.quadraticCurveTo(headCx - headR * 1.9, shoulderY - headR * 0.55, headCx - headR * 0.5, shoulderY - headR * 0.25);
-  ctx.lineTo(headCx + headR * 0.5, shoulderY - headR * 0.25);
-  ctx.quadraticCurveTo(headCx + headR * 1.9, shoulderY - headR * 0.55, headCx + headR * 2.1, shoulderY + headR * 0.3);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = avatar.bgHex;
-  ctx.fillRect(headCx - headR * 0.18, shoulderY - headR * 0.3, headR * 0.36, headR * 0.5);
+  ctx.rect(headCx - headR * 4, 0, headR * 8, edgeY + headR * 0.05);
+  ctx.clip();
+  ctx.translate(headCx, shoulderY);
+  drawTorso(ctx, style, headR, breathe);
+  ctx.restore();
 
-  // 両腕（机の縁に前腕を乗せ、手が盤面に少しはみ出す）
-  for (const side of [-1, 1]) {
-    const elbowX = headCx + side * headR * 2.0;
-    const handX = headCx + side * headR * (1.1 + (isThinking && side > 0 ? 0.25 * Math.sin(clock * 3) : 0));
-    const handY = edgeY + headR * 0.55;
-    ctx.strokeStyle = '#1f2a44';
-    ctx.lineCap = 'round';
-    ctx.lineWidth = headR * 0.62;
-    ctx.beginPath();
-    ctx.moveTo(elbowX, shoulderY + headR * 0.1);
-    ctx.lineTo(handX, handY - headR * 0.1);
-    ctx.stroke();
-    ctx.fillStyle = '#f1c9a5';
-    ctx.beginPath();
-    ctx.ellipse(handX, handY, headR * 0.32, headR * 0.26, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 頭（見下ろしの俯き角度で少し潰す）
+  // 後ろ髪 → 頭 → 顔 → 前髪 → 小物
   ctx.save();
   ctx.translate(headCx, headCy);
-  ctx.scale(1, 0.92);
-  ctx.fillStyle = '#f1c9a5';
+  const tilt = pose.slump * 0.08 + Math.sin(clock * 0.7) * 0.03 + (rig.mood === 'smug' ? 0.06 : 0);
+  ctx.rotate(tilt);
+  const squash = 0.92 + rig.startle * 0.08;
+  ctx.scale(1 + rig.startle * 0.04, squash);
+  // 頭の影（首元）
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
   ctx.beginPath();
-  ctx.arc(0, 0, headR, 0, Math.PI * 2);
+  ctx.ellipse(0, headR * 0.95, headR * 0.6, headR * 0.2, 0, 0, Math.PI * 2);
   ctx.fill();
-  // 髪
-  ctx.fillStyle = avatar.hairHex;
-  ctx.beginPath();
-  ctx.arc(0, -headR * 0.12, headR * 1.02, Math.PI * 1.02, Math.PI * 1.98);
-  ctx.quadraticCurveTo(headR * 0.4, -headR * 0.5, -headR * 1.0, -headR * 0.05);
-  ctx.fill();
-  if (avatar.hasBandana) {
-    ctx.fillStyle = SERIES_COLORS.accentDanger;
-    ctx.fillRect(-headR, -headR * 0.55, headR * 2, headR * 0.2);
-  }
-  // 目（俯いて盤面を見下ろす：瞳は下寄り）
-  const eyeY = headR * 0.12;
-  ctx.fillStyle = '#1b1b1b';
-  for (const ex of [-0.38, 0.38]) {
-    ctx.beginPath();
-    if (face === 'shock' || face === 'panic') {
-      ctx.arc(ex * headR, eyeY, headR * 0.13, 0, Math.PI * 2);
-    } else if (face === 'happy' || face === 'smug') {
-      ctx.lineWidth = Math.max(1.5, headR * 0.07);
-      ctx.strokeStyle = '#1b1b1b';
-      ctx.arc(ex * headR, eyeY + headR * 0.05, headR * 0.12, Math.PI * 1.1, Math.PI * 1.9);
-      ctx.stroke();
-      continue;
-    } else {
-      ctx.ellipse(ex * headR, eyeY + headR * 0.05, headR * 0.09, headR * 0.07, 0, 0, Math.PI * 2);
-    }
-    ctx.fill();
-  }
-  if (avatar.hasGlasses) {
-    ctx.strokeStyle = '#c8d0d0';
-    ctx.lineWidth = Math.max(1.2, headR * 0.05);
-    for (const ex of [-0.38, 0.38]) {
-      ctx.beginPath();
-      ctx.arc(ex * headR, eyeY + headR * 0.03, headR * 0.21, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-  // 口
-  ctx.strokeStyle = '#7a2e22';
-  ctx.fillStyle = '#7a2e22';
-  ctx.lineWidth = Math.max(1.4, headR * 0.06);
-  ctx.beginPath();
-  if (face === 'shock') {
-    ctx.ellipse(0, headR * 0.52, headR * 0.14, headR * 0.18, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (face === 'panic') {
-    ctx.moveTo(-headR * 0.25, headR * 0.55);
-    for (let i = 1; i <= 4; i++) ctx.lineTo(-headR * 0.25 + i * headR * 0.125, headR * (i % 2 ? 0.48 : 0.56));
-    ctx.stroke();
-    // 冷や汗
-    ctx.fillStyle = SERIES_COLORS.accentPhysics;
-    ctx.beginPath();
-    ctx.ellipse(headR * 0.78, -headR * 0.1 + ((clock * 18) % 8), headR * 0.07, headR * 0.12, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (face === 'smug' || face === 'happy') {
-    ctx.arc(0, headR * 0.38, headR * 0.26, Math.PI * 0.15, Math.PI * 0.85);
-    ctx.stroke();
-  } else {
-    ctx.moveTo(-headR * 0.18, headR * 0.5);
-    ctx.lineTo(headR * 0.18, headR * 0.5);
-    ctx.stroke();
-  }
-  if (avatar.hasCrown) {
-    ctx.fillStyle = '#F2B705';
-    ctx.beginPath();
-    ctx.moveTo(-headR * 0.5, -headR * 0.95);
-    ctx.lineTo(-headR * 0.5, -headR * 1.35);
-    ctx.lineTo(-headR * 0.2, -headR * 1.12);
-    ctx.lineTo(0, -headR * 1.45);
-    ctx.lineTo(headR * 0.2, -headR * 1.12);
-    ctx.lineTo(headR * 0.5, -headR * 1.35);
-    ctx.lineTo(headR * 0.5, -headR * 0.95);
-    ctx.closePath();
-    ctx.fill();
-  }
+  drawHairBack(ctx, style, headR, clock);
+  drawFace(ctx, rig, style, headR, clock);
+  drawHairFront(ctx, style, headR, clock);
+  drawHeadwear(ctx, style, headR, clock);
   ctx.restore();
+
+  // 両腕（机の縁に前腕を乗せ、手が盤面に少しはみ出す）
+  const armW = headR * 0.62;
+  for (let i = 0; i < 2; i++) {
+    const side = i === 0 ? -1 : 1;
+    const sh = anchors.shoulders[i];
+    const hand = pose.hands[i];
+    const elbow = {
+      x: (sh.x + hand.x) * 0.5 + side * headR * 0.2,
+      y: Math.max(sh.y, (sh.y + hand.y) * 0.5 - headR * 0.1)
+    };
+    drawArm(ctx, [sh, elbow, hand], armW, col.sleeve, col.trim === '#f4f1ea' ? '#f4f1ea' : shade(col.sleeve, -0.25));
+    const fingerAng = Math.atan2(hand.y - elbow.y, hand.x - elbow.x);
+    drawHand(ctx, hand.x, hand.y, headR * 0.3, fingerAng, pose.poses[i], style.skinHex, pose.curl, -side);
+  }
   ctx.restore();
   return { headCenter: { x: headCx, y: headCy }, headRadius: headR };
 }
 
-/**
- * 手前側：プレイヤーの手元・腕・制服の袖（机の手前の縁から盤面に差し込む）
- */
-export function drawPlayerSleeves(ctx: CanvasRenderingContext2D, desk: DeskScreenFrame, clock: number, vh: number): void {
+export interface PlayerAnchors {
+  readonly armW: number;
+  readonly restHands: readonly [Vec2, Vec2];
+  /** 袖の付け根（画面下外） */
+  readonly roots: readonly [Vec2, Vec2];
+}
+
+export function computePlayerAnchors(desk: DeskScreenFrame, vh: number): PlayerAnchors {
   const bl = desk.corners[0];
   const br = desk.corners[1];
   const edgeY = Math.max(bl.y, br.y);
   const deskW = Math.abs(br.x - bl.x);
   const armW = Math.max(30, Math.min(70, deskW * 0.075));
-  ctx.save();
+  const midX = (bl.x + br.x) * 0.5;
+  const rest: Vec2[] = [];
+  const roots: Vec2[] = [];
   for (const side of [-1, 1]) {
-    const baseX = (bl.x + br.x) * 0.5 + side * deskW * 0.36;
+    const baseX = midX + side * deskW * 0.36;
+    rest.push({ x: baseX - side * armW * 0.6, y: edgeY - armW * 0.55 });
+    roots.push({ x: baseX + side * armW * 0.6, y: vh + armW });
+  }
+  return { armW, restHands: [rest[0], rest[1]], roots: [roots[0], roots[1]] };
+}
+
+/**
+ * 手前側：プレイヤーの手元・腕・制服の袖（机の手前の縁から盤面に差し込む）
+ */
+export function drawPlayerSleeves(
+  ctx: CanvasRenderingContext2D,
+  anchors: PlayerAnchors,
+  pose: PersonPose,
+  clock: number
+): void {
+  const armW = anchors.armW;
+  ctx.save();
+  for (let i = 0; i < 2; i++) {
+    const side = i === 0 ? -1 : 1;
     const breathe = Math.sin(clock * 1.1 + side) * 2;
-    const handX = baseX - side * armW * 0.6;
-    const handY = edgeY - armW * 0.55 + breathe;
+    const hand = { x: pose.hands[i].x, y: pose.hands[i].y + breathe };
+    const root = anchors.roots[i];
     // 袖（学ラン）
-    ctx.strokeStyle = '#18213a';
-    ctx.lineCap = 'round';
-    ctx.lineWidth = armW;
-    ctx.beginPath();
-    ctx.moveTo(baseX + side * armW * 0.6, vh + armW);
-    ctx.lineTo(handX, handY + armW * 0.45);
-    ctx.stroke();
+    drawArm(ctx, [root, { x: hand.x, y: hand.y + armW * 0.45 }], armW, '#18213a', '#10162a');
     // 袖口のボタン
     ctx.fillStyle = '#c9a227';
     ctx.beginPath();
-    ctx.arc(handX + side * armW * 0.15, handY + armW * 0.5, Math.max(2, armW * 0.07), 0, Math.PI * 2);
+    ctx.arc(hand.x + side * armW * 0.15, hand.y + armW * 0.5, Math.max(2, armW * 0.07), 0, Math.PI * 2);
     ctx.fill();
-    // 手
-    ctx.fillStyle = '#f0c4a0';
-    ctx.beginPath();
-    ctx.ellipse(handX, handY, armW * 0.42, armW * 0.32, side * 0.3, 0, Math.PI * 2);
-    ctx.fill();
+    const ang = Math.atan2(hand.y - root.y, hand.x - root.x);
+    drawHand(ctx, hand.x, hand.y, armW * 0.4, ang, pose.poses[i], '#f0c4a0', pose.curl, side);
   }
   ctx.restore();
 }
