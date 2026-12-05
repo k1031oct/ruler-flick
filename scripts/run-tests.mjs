@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
+/** 先攻・後攻ルーレットを飛ばして P1 先攻で始める（既存テストは P1 先攻前提） */
+function skipTurnRoulette(vm) {
+  if (vm['turnPhase'] !== 'TURN_ROULETTE') return;
+  vm['roulette'] = null;
+  vm['matchFirstActor'] = 'P1';
+  vm['beginFirstTurn']('P1');
+}
+
 function createMockCanvas() {
   let textCalls = 0;
   const ctx = {
@@ -266,6 +274,7 @@ try {
   // 3. 上下重なり時の即静止＆ゼロ遅延入力受付検証
   ruleRepo.updateRules('VERSUS', { draftEnabled: false });
   vm.startVersusBattle('HOTSEAT_PC', 7777, 1);
+  skipTurnRoulette(vm);
   const world = vm['physicsWorld'];
   world.rulers[0].body.position.set(0, 0, world.rulers[0].spec.thickness * 0.5);
   world.rulers[1].body.position.set(0, 0, world.rulers[0].spec.thickness + world.rulers[1].spec.thickness * 0.5 + 0.02);
@@ -463,6 +472,7 @@ try {
     const kvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), kgRuleRepo, sound, gifExporter);
     kvm.onUiAction({ type: 'CLOSE_MODAL' });
     kvm.startSoloBattle(3, 2468);
+  skipTurnRoulette(kvm);
     const ks = kvm.update(1 / 60);
     assert.equal(ks.matchRule, 'KINGS_GUARD');
     assert.equal(ks.rulers.filter((r) => r.isKing).length, 2, '双方に王様消しゴム');
@@ -507,6 +517,7 @@ try {
     const zvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), zRuleRepo, sound, gifExporter);
     zvm.onUiAction({ type: 'CLOSE_MODAL' });
     zvm.startVersusBattle('HOTSEAT_PC', 1357, 6);
+  skipTurnRoulette(zvm);
     const seen = { zeroG: false, shock: false };
     for (let turn = 0; turn < 8; turn++) {
       const st = zvm.update(1 / 60);
@@ -521,6 +532,48 @@ try {
     }
     assert.ok(seen.zeroG, '3ターン経過で無重力タイムが発動');
     assert.ok(seen.shock, '無重力2ターン後に重力復帰ショックが発生');
+  }
+
+  // V3.3 先攻・後攻ルーレット：開始時に回すボタン待ち → 止まった扇形が先攻 → 2ラウンド目は交互
+  {
+    const rRuleRepo = new RulePresetRepository();
+    rRuleRepo.updateRules('VERSUS', { draftEnabled: false, matchRule: 'STANDARD', zeroGMode: 'OFF', roundsToWin: 2 });
+    const firsts = new Set();
+    for (const seed of [11, 12, 13, 14, 15, 16, 17, 18]) {
+      const rvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), rRuleRepo, sound, gifExporter);
+      rvm.onUiAction({ type: 'CLOSE_MODAL' });
+      rvm.startVersusBattle('HOTSEAT_PC', seed, 6);
+      let st = rvm.update(1 / 60);
+      assert.equal(st.turnPhase, 'TURN_ROULETTE', '試合開始時はルーレット待ち');
+      assert.equal(st.turnRoulette?.phase, 'READY');
+      for (let f = 0; f < 30; f++) st = rvm.update(1 / 60);
+      assert.equal(st.turnPhase, 'TURN_ROULETTE', '回すまで試合は始まらない');
+      rvm.onUiAction({ type: 'SPIN_TURN_ROULETTE' });
+      let result = null;
+      for (let f = 0; f < 60 * 8; f++) {
+        st = rvm.update(1 / 60);
+        if (st.turnRoulette?.phase === 'RESULT' && !result) {
+          result = st.turnRoulette;
+          // 鉛筆（真上）の下の扇形が結果と一致している
+          const sa = (Math.PI * 2) / result.sectorCount;
+          const local = (((-Math.PI / 2 - result.angle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          const sector = Math.floor(local / sa);
+          assert.equal(sector % 2 === 0 ? 'P1' : 'P2', result.first, '鉛筆が刺している扇形が先攻');
+        }
+        if (st.turnPhase !== 'TURN_ROULETTE') break;
+      }
+      assert.ok(result, 'ルーレットが止まって結果が出る');
+      assert.equal(st.turnPhase, 'AIM');
+      assert.equal(st.activeActor, result.first, '結果の側から手番が始まる');
+      firsts.add(result.first);
+      // 2ラウンド目は交互
+      rvm['versusManager'].p1Score = 1;
+      rvm['initRoundOrDraft']();
+      st = rvm.update(1 / 60);
+      assert.equal(st.turnPhase, 'AIM', '2ラウンド目はルーレットなし');
+      assert.equal(st.activeActor, result.first === 'P1' ? 'P2' : 'P1', '2ラウンド目は先攻が入れ替わる');
+    }
+    assert.equal(firsts.size, 2, 'シードによって先攻・後攻どちらも出る');
   }
 
   // V3-8. ライブ発言カタログ & ウィザード
@@ -570,6 +623,7 @@ try {
     const svm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), new RulePresetRepository(), sound, gifExporter);
     svm.onUiAction({ type: 'CLOSE_MODAL' });
     svm.startSoloBattle(1, 4242);
+  skipTurnRoulette(svm);
     svm.onUiAction({ type: 'CLOSE_MODAL' });
     for (const r of svm['physicsWorld'].rulers) {
       if (r.owner !== 'P1') {

@@ -30,6 +30,7 @@ export type UiActionPayload =
   | { readonly type: 'DRAFT_SELECT_KIND'; readonly kind: ObstacleKind }
   | { readonly type: 'DRAFT_ROTATE'; readonly deltaRad: number }
   | { readonly type: 'DRAFT_READY' }
+  | { readonly type: 'SPIN_TURN_ROULETTE' }
   | { readonly type: 'SET_RULE_TARGET'; readonly target: 'SOLO' | 'VERSUS' }
   | { readonly type: 'TOGGLE_RULE_BOOL'; readonly key: 'draftEnabled' | 'windEnabled' | 'condensationEnabled' | 'thermalEnabled' | 'snapDownEnabled' }
   | { readonly type: 'CYCLE_RULE_ROUNDS' }

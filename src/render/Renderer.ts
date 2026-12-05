@@ -19,6 +19,7 @@ import { CharacterDirector } from './CharacterDirector';
 import type { RulerTexture, World3D } from './three/World3D';
 import { ParticleField } from './fx/ParticleFx';
 import { DeskWearLayer } from './fx/DeskWearLayer';
+import { drawTurnRoulette } from './fx/TurnRouletteDrawer';
 import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
 import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
 import { bakeClassroomBackdrop } from './illust/ClassroomBackdrop';
@@ -402,7 +403,7 @@ export class Renderer implements ViewportCoordinateMapper {
     if (state.slowMo > 0.01) {
       drawSlowMoOverlay(ctx, this.viewportW, this.viewportH, state.slowMo, this.slowMoFocus(state), this.animClock);
     }
-    if (opponentHead && state.liveSpeech && state.activeModal === 'NONE') {
+    if (opponentHead && state.liveSpeech && state.activeModal === 'NONE' && state.turnPhase !== 'TURN_ROULETTE') {
       drawSpeechBubble(ctx, opponentHead.headCenter, opponentHead.headRadius, state.liveSpeech, this.viewportW);
     }
 
@@ -2218,6 +2219,8 @@ export class Renderer implements ViewportCoordinateMapper {
           ? '▶ YOUR TURN [EDGE-SNAP READY]'
           : state.turnPhase === 'SIMULATING'
             ? '・・・GLIDING & COLLIDING・・・'
+            : state.turnPhase === 'TURN_ROULETTE'
+              ? '🎯 先攻・後攻を決めよう'
             : `${state.opponentNpc?.name ?? state.activeActor} THINKING...`;
 
     SeriesShell.drawTopHud(ctx, {
@@ -2238,6 +2241,11 @@ export class Renderer implements ViewportCoordinateMapper {
       clock: this.animClock,
       registerHit: this.registerUiRegion
     });
+
+    // 【V3.3】先攻・後攻ルーレット
+    if (state.turnPhase === 'TURN_ROULETTE' && state.turnRoulette && state.activeModal === 'NONE') {
+      drawTurnRoulette(ctx, this.viewportW, this.viewportH, state.turnRoulette, this.animClock, this.registerUiRegion);
+    }
 
     // ドラフト1個配置フェーズトレイ（黒板チョーク仕様）
     if (state.turnPhase === 'SETUP_DRAFT' && state.draftState.active && state.activeModal === 'NONE') {
