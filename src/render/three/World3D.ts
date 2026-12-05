@@ -87,6 +87,29 @@ interface RulerEntry {
   seen: boolean;
 }
 
+/** 物理座標系（z-up, y=奥）→ three（y-up, z=手前）の基底変換：X軸まわり -90° */
+const Q_PHYS_TO_THREE = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const Q_THREE_TO_PHYS = Q_PHYS_TO_THREE.clone().invert();
+const tmpQ = new THREE.Quaternion();
+const tmpQ2 = new THREE.Quaternion();
+const tmpAxis = new THREE.Vector3();
+const tmpPivot = new THREE.Vector3();
+
+/** 物理の姿勢クォータニオンを three のワールド姿勢へ（M·q·M⁻¹） */
+function physQuatToThree(q: { x: number; y: number; z: number; w: number }, out: THREE.Quaternion): THREE.Quaternion {
+  tmpQ2.set(q.x, q.y, q.z, q.w);
+  return out.copy(Q_PHYS_TO_THREE).multiply(tmpQ2).multiply(Q_THREE_TO_PHYS);
+}
+
+/** quat を持たない描画状態（リプレイ等）用：yaw/pitch/roll/裏返りから物理姿勢を組み立てる */
+function eulerToPhysQuat(yaw: number, pitch: number, roll: number, flipped: boolean): { x: number; y: number; z: number; w: number } {
+  const qz = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
+  const qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), pitch);
+  const qx = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), roll + (flipped ? Math.PI : 0));
+  const q = qz.multiply(qy).multiply(qx);
+  return { x: q.x, y: q.y, z: q.z, w: q.w };
+}
+
 interface ObstacleEntry {
   key: string;
   group: THREE.Group;
@@ -715,10 +738,23 @@ export class World3D {
         ? Math.sin(this.clock * 1.7 + (r.id.length * 7.3) % 6.28) * 0.6 + 0.4
         : 0;
     e.group.position.set(r.position3D.x, r.position3D.z + bob, -r.position3D.y);
-    e.group.rotation.set(r.rotation3D.pitch * 0.6, r.rotation3D.yaw, r.rotation3D.roll * 0.6);
-    e.group.visible = r.fallAnimProgress < 0.98;
+    // 【V3.2】物理の姿勢をそのまま描く（以前は pitch/roll の軸が入れ替わって 0.6 倍に潰れていた）
+    const rq = r.rotation3D.quat ?? eulerToPhysQuat(r.rotation3D.yaw, r.rotation3D.pitch, r.rotation3D.roll, r.rotation3D.isFlipped);
+    physQuatToThree(rq, e.group.quaternion);
+    // 【V3.2】机の縁でのシーソー：縁の線を支点に、外側が沈む向きへ回す
+    const tt = r.teeter;
+    if (tt && tt.angle > 0.0005 && r.fallAnimProgress <= 0) {
+      // 物理の回転軸 a = (−ny, nx, 0) → three では (−ny, 0, −nx)
+      tmpAxis.set(-tt.ny, 0, -tt.nx).normalize();
+      tmpQ.setFromAxisAngle(tmpAxis, tt.angle);
+      tmpPivot.set(tt.edgeX, 0, -tt.edgeY);
+      e.group.position.sub(tmpPivot).applyQuaternion(tmpQ).add(tmpPivot);
+      e.group.quaternion.premultiply(tmpQ);
+    }
+    e.group.visible = r.fallAnimProgress < 0.995;
     if (r.fallAnimProgress > 0) {
-      const a = Math.max(0, 1 - r.fallAnimProgress);
+      // 縁から傾いて落ちていく姿を見せてから消す
+      const a = Math.max(0, Math.min(1, (1 - r.fallAnimProgress) / 0.45));
       e.capMat.transparent = true;
       e.sideMat.transparent = true;
       e.capMat.opacity = a;
@@ -881,7 +917,9 @@ export class World3D {
       }
       e.seen = true;
       e.group.position.set(o.position3D.x, o.position3D.z, -o.position3D.y);
-      e.group.rotation.set(0, o.yaw, 0);
+      // 【V3.2】転がる鉛筆・倒れたボトルの姿勢も反映（yaw だけだと鉛筆が回らず、ボトルが立ったまま滑っていた）
+      if (o.quat) physQuatToThree(o.quat, e.group.quaternion);
+      else e.group.rotation.set(0, o.yaw, 0);
     }
     for (const [id, e] of this.obstacles) {
       if (!e.seen) {

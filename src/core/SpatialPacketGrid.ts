@@ -412,6 +412,25 @@ export class SpatialPacketGrid {
     const minRow = Math.max(0, Math.floor((pos.y - maxRadius + this.halfH) / this.cellSize));
     const maxRow = Math.min(this.rows - 1, Math.ceil((pos.y + maxRadius + this.halfH) / this.cellSize));
 
+    // 【V3.2 机の縁】机からはみ出した部分のセル数を数える。はみ出した分の荷重は机に残った部分へ
+    // 集中するので、机上セルの摩擦をその分だけ割り増しして全体の摩擦力 μN を保つ（縁でツルッと抜けない）。
+    let offDeskCells = 0;
+    const rawMinCol = Math.floor((pos.x - maxRadius + this.halfW) / this.cellSize);
+    const rawMaxCol = Math.ceil((pos.x + maxRadius + this.halfW) / this.cellSize);
+    const rawMinRow = Math.floor((pos.y - maxRadius + this.halfH) / this.cellSize);
+    const rawMaxRow = Math.ceil((pos.y + maxRadius + this.halfH) / this.cellSize);
+    if (rawMinCol < 0 || rawMaxCol > this.cols - 1 || rawMinRow < 0 || rawMaxRow > this.rows - 1) {
+      for (let r = rawMinRow; r <= rawMaxRow; r++) {
+        const rowOut = r < 0 || r >= this.rows;
+        const dyo = this.cellCenterY(r) - pos.y;
+        for (let c = rawMinCol; c <= rawMaxCol; c++) {
+          if (!rowOut && c >= 0 && c < this.cols) continue;
+          const dxo = this.cellCenterX(c) - pos.x;
+          if (isPointInConvexPolygon(dxo * cosYaw + dyo * sinYaw, -dxo * sinYaw + dyo * cosYaw, spec.localPolygon)) offDeskCells++;
+        }
+      }
+    }
+
     let sumFx = 0;
     let sumFy = 0;
     let sumFz = 0;
@@ -432,6 +451,9 @@ export class SpatialPacketGrid {
     const packetWeight = cellArea / Math.max(10.0, spec.length * spec.width * shapeFactor);
     const normalForceBase = spec.mass * 98.0;
     const effectiveWarp = Math.min(0.95, spec.warpedSpinBonus + dynamicThermalWarp);
+    // 机上に残ったセルの割合 → 荷重集中の割り増し（重心が縁を越えたら素直に倒れるよう上限つき）
+    const onDeskFrac = offDeskCells > 0 ? Math.max(0.05, 1 - offDeskCells * packetWeight) : 1;
+    const overhangLoadBoost = offDeskCells > 0 ? Math.min(1.9, 1 / Math.max(0.5, onDeskFrac)) : 1;
 
     for (let r = minRow; r <= maxRow; r++) {
       const wy = this.cellCenterY(r);
@@ -541,7 +563,7 @@ export class SpatialPacketGrid {
                   ? 0.18
                   : Math.max(0.15, 1 - effectiveWarp * 0.82)
                 : 1.0;
-            const dragMag = mu * normalForceBase * packetWeight * smoothStop * outerSpinRelief * this.surfaceCoupling;
+            const dragMag = mu * normalForceBase * packetWeight * smoothStop * outerSpinRelief * this.surfaceCoupling * overhangLoadBoost;
             const gdx = this.grooveDirX[idx];
             const gdy = this.grooveDirY[idx];
             if (gdx !== 0 || gdy !== 0) {

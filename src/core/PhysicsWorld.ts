@@ -364,9 +364,14 @@ export class PhysicsWorld {
     this.replenishAmbientDust(dt);
     for (const imp of events.impacts) {
       // 衝突の瞬間、接触点からチョーク粉が舞う（王様消しゴム絡みなら消しカス）
-      const nearKing = this.rulers.some(
-        (r) => r.isKing && Math.hypot(r.body.position.x - imp.position.x, r.body.position.y - imp.position.y) < 5
-      );
+      const nearKing =
+        this.rulers.some((r) => r.isKing && Math.hypot(r.body.position.x - imp.position.x, r.body.position.y - imp.position.y) < 5) ||
+        this.obstacles.some(
+          (o) =>
+            o.kind === 'mono_eraser' &&
+            o.body !== null &&
+            Math.hypot(o.body.position.x - imp.position.x, o.body.position.y - imp.position.y) < 4.8
+        );
       this.strainField.spawnDust(imp.position.x, imp.position.y, 3 + Math.round(imp.intensity * 6), nearKing ? 1 : 0, 1.0);
     }
 
@@ -410,7 +415,8 @@ export class PhysicsWorld {
       const deltaV = Math.abs(body.velocity.length() - prevSpeeds[i]);
       if (deltaV > 18.0 && this.impactCooldownMs <= 0 && events.impacts.length === 0 && !this.impulsedThisFrame.has(entity.id)) {
         const intensity = Math.min(1.0, deltaV / 75.0);
-        events.impacts.push({ position: pos, intensity, triggerHitStop: intensity > 0.48 });
+        // 【V3.2】机以外との接触点がわかればそこを衝突位置にする（打痕・材質音・消しカスの位置合わせ）
+        events.impacts.push({ position: this.contactPointOf(body) ?? pos, intensity, triggerHitStop: intensity > 0.48 });
         this.impactCooldownMs = 75;
       }
 
@@ -488,6 +494,16 @@ export class PhysicsWorld {
       r.body.force.y += f.fy * r.body.mass;
       r.body.torque.z += f.torqueZ * r.body.mass;
     }
+  }
+
+  /** 机の天板以外（定規・障害物）との現在の接触点。なければ null */
+  private contactPointOf(body: CANNON.Body): Vec3 | null {
+    for (const eq of this.world.contacts) {
+      const other = eq.bi === body ? eq.bj : eq.bj === body ? eq.bi : null;
+      if (!other || other.material === this.deskMat) continue;
+      return { x: eq.bi.position.x + eq.ri.x, y: eq.bi.position.y + eq.ri.y, z: eq.bi.position.z + eq.ri.z };
+    }
+    return null;
   }
 
   /** 密度結合定数 α = ρ_space / ρ_object */

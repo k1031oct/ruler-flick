@@ -49,7 +49,11 @@ export interface RulerRenderState {
     readonly pitch: number;
     readonly roll: number;
     readonly isFlipped: boolean;
+    /** 【V3.2】物理の姿勢クォータニオン（物理座標系 z-up）。あれば描画はこれを正とする */
+    readonly quat?: Quat4;
   };
+  /** 【V3.2】机の縁でのシーソー揺れ（描画のみ） */
+  readonly teeter?: TeeterPose | null;
   readonly bendState: {
     readonly anchorLocal: Vec2;
     readonly bendDirLocal: Vec2;
@@ -115,6 +119,41 @@ export interface ObstacleRenderState {
   readonly spec: ObstacleSpec;
   readonly position3D: Vec3;
   readonly yaw: number;
+  /** 【V3.2】物理の姿勢（転がる鉛筆・倒れるボトルを描画に反映） */
+  readonly quat?: Quat4;
+}
+
+export interface Quat4 {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly w: number;
+}
+
+/** 机の縁を支点にしたシーソー揺れ。edge は支点（縁上の点）、n は机の外向き法線、angle は外側が沈む角度(rad) */
+export interface TeeterPose {
+  readonly edgeX: number;
+  readonly edgeY: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly angle: number;
+}
+
+/** 机に残る傷・凹み・消しカス（世界座標 cm）。marks は追記のみ、epoch が変わったら描き直す */
+export interface DeskWearMark {
+  readonly kind: 'scuff' | 'dent' | 'crumb';
+  readonly x: number;
+  readonly y: number;
+  readonly x2: number;
+  readonly y2: number;
+  /** 0..1 */
+  readonly strength: number;
+  readonly seed: number;
+}
+
+export interface DeskWearState {
+  readonly epoch: number;
+  readonly marks: ReadonlyArray<DeskWearMark>;
 }
 
 export type VisualEffectKind =
@@ -271,6 +310,8 @@ export interface GameBattleUiState {
   readonly matchRule: GameRuleConfig['matchRule'];
   readonly zeroG: ZeroGRenderState;
   readonly dustMotes: ReadonlyArray<DustMoteRenderState>;
+  /** 【V3.2】机に残る使用痕 */
+  readonly deskWear: DeskWearState;
   readonly liveSpeech: LiveSpeechState | null;
   readonly modeWizard: ModeWizardState;
   readonly showMiniGuide: boolean;
