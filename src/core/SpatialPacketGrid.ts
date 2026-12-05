@@ -113,6 +113,11 @@ export class SpatialPacketGrid {
   public readonly chemMask: Uint8Array;
   /** 0: なし, 1: 給食のきな粉, 2: チョークの粉 */
   public readonly powderMask: Uint8Array;
+  /** 【V3.0 散逸係数γの異方性】彫刻刀の傷の溝方向（単位ベクトル）。0,0 は溝なし */
+  public readonly grooveDirX: Float32Array;
+  public readonly grooveDirY: Float32Array;
+  /** 【V3.0 無重力タイム】机面との摩擦・吸着の効き具合 (1=通常, 0=無重力で完全浮遊) */
+  private surfaceCoupling = 1.0;
 
   private elapsedTime = 0;
 
@@ -143,6 +148,8 @@ export class SpatialPacketGrid {
     this.boostMask = new Uint8Array(total);
     this.chemMask = new Uint8Array(total);
     this.powderMask = new Uint8Array(total);
+    this.grooveDirX = new Float32Array(total);
+    this.grooveDirY = new Float32Array(total);
 
     this.initializeStaticField();
   }
@@ -199,6 +206,11 @@ export class SpatialPacketGrid {
             const t = 1 - d / sc.width;
             rough = Math.max(rough, sc.roughness * (0.65 + 0.35 * t));
             gls *= 1 - 0.78 * t;
+            const sl = Math.hypot(sc.end.x - sc.start.x, sc.end.y - sc.start.y);
+            if (sl > 1e-3) {
+              this.grooveDirX[idx] = (sc.end.x - sc.start.x) / sl;
+              this.grooveDirY[idx] = (sc.end.y - sc.start.y) / sl;
+            }
           }
         }
 
@@ -258,6 +270,17 @@ export class SpatialPacketGrid {
         this.humidity[idx] = hum;
       }
     }
+  }
+
+  /**
+   * 無重力タイム中は机面との結合（摩擦・負圧吸着・正圧クッション）をほぼゼロにする
+   */
+  public setSurfaceCoupling(coupling: number): void {
+    this.surfaceCoupling = Math.max(0, Math.min(1, coupling));
+  }
+
+  public getSurfaceCoupling(): number {
+    return this.surfaceCoupling;
   }
 
   public applyBoostPad(cx: number, cy: number, sizeX: number, sizeY: number, yaw: number): void {
@@ -452,7 +475,7 @@ export class SpatialPacketGrid {
           cellFz += thermalStrength * 16.5 * packetWeight;
         }
 
-        if (bottomZ < 0.42 && bottomZ > -0.8) {
+        if (bottomZ < 0.42 && bottomZ > -0.8 && this.surfaceCoupling > 0.02) {
           groundContact++;
           const pGloss = this.gloss[idx];
           const pRough = this.roughness[idx];
@@ -518,9 +541,22 @@ export class SpatialPacketGrid {
                   ? 0.18
                   : Math.max(0.15, 1 - effectiveWarp * 0.82)
                 : 1.0;
-            const dragMag = mu * normalForceBase * packetWeight * smoothStop * outerSpinRelief;
-            cellFx -= (vx / speed) * dragMag;
-            cellFy -= (vy / speed) * dragMag;
+            const dragMag = mu * normalForceBase * packetWeight * smoothStop * outerSpinRelief * this.surfaceCoupling;
+            const gdx = this.grooveDirX[idx];
+            const gdy = this.grooveDirY[idx];
+            if (gdx !== 0 || gdy !== 0) {
+              // 【V3.0】散逸係数γの異方性：溝方向は散逸小（レール誘導）、直交方向は散逸大（引っかかり）
+              const ux = vx / speed;
+              const uy = vy / speed;
+              const along = ux * gdx + uy * gdy;
+              const perpX = ux - along * gdx;
+              const perpY = uy - along * gdy;
+              cellFx -= (along * gdx * 0.55 + perpX * 1.6) * dragMag;
+              cellFy -= (along * gdy * 0.55 + perpY * 1.6) * dragMag;
+            } else {
+              cellFx -= (vx / speed) * dragMag;
+              cellFy -= (vy / speed) * dragMag;
+            }
           }
         }
 

@@ -48,7 +48,15 @@ export type UiActionPayload =
   | { readonly type: 'SHARE_REPLAY_URL' }
   | { readonly type: 'EXPORT_BEST_GIF' }
   | { readonly type: 'SHARE_TO_X' }
-  | { readonly type: 'REMATCH_OR_NEXT'; readonly nextStage: boolean };
+  | { readonly type: 'REMATCH_OR_NEXT'; readonly nextStage: boolean }
+  // ---- V3.0 ----
+  | { readonly type: 'CYCLE_RULE_ZERO_G' }
+  | { readonly type: 'TOGGLE_RULE_KINGS_GUARD' }
+  | { readonly type: 'OPEN_MODE_WIZARD' }
+  | { readonly type: 'WIZARD_PICK_PLAYERS'; readonly players: 'SOLO' | 'VERSUS' }
+  | { readonly type: 'WIZARD_PICK_RULE'; readonly rule: 'STANDARD' | 'KINGS_GUARD' | 'CHAOS' }
+  | { readonly type: 'WIZARD_BACK' }
+  | { readonly type: 'DISMISS_MINI_GUIDE' };
 
 export interface ViewportCoordinateMapper {
   screenToWorld(clientX: number, clientY: number): Vec2;
@@ -60,7 +68,8 @@ export interface SnapInputCallbacks {
   onPointerMove(worldPos: Vec2, screenPos: Vec2, isTouch?: boolean): void;
   onUiAction(action: UiActionPayload): void;
   onDraftBoardTap(worldPos: Vec2): boolean;
-  queryInteractiveRuler(): {
+  /** worldPos を渡すとその位置の自駒（定規 / 王様消しゴム）を操作対象として選ぶ */
+  queryInteractiveRuler(worldPos?: Vec2): {
     canInteract: boolean;
     spec: RulerSpec;
     position: Vec2;
@@ -139,7 +148,7 @@ export class SnapController {
 
     if (this.activePointerId !== null) return;
 
-    const target = this.callbacks.queryInteractiveRuler();
+    const target = this.callbacks.queryInteractiveRuler(worldPos);
     if (!target || !target.canInteract) return;
 
     const localPt = this.worldToLocal(worldPos, target.position, target.yaw);

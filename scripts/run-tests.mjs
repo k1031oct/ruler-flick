@@ -330,7 +330,216 @@ try {
   vmTrial.onUiAction({ type: 'OPEN_DONATE_URL' });
   assert.equal(lastOpenedUrl, RULER_FLICK_STORE_BRIDGE.getDonateSupportUrl(), 'ストアの応援寄付ページ (/purchase) へ遷移');
 
-  console.log(`ALL V2.7 SERIES FOUNDATION & SHARE KIT TESTS PASSED! (Settle frames: ${framesUntilAim})`);
+  // =====================================================================
+  // V3.0 ZERO-G & KING'S GUARD 回帰テスト
+  // =====================================================================
+  const { clampRadius, safeFrameDelta } = await vite.ssrLoadModule('/src/render/CanvasSafety.ts');
+  const { resolvePlayableBaseUrl, SeriesShareKit, RULER_FLICK_SHARE_CONFIG } = await vite.ssrLoadModule('/src/share/SeriesShareKit.ts');
+  const { RulePresetStore, DEFAULT_STANDARD_RULE } = await vite.ssrLoadModule('/src/state/RulePresetStore.ts');
+  const { ReplayEngine } = await vite.ssrLoadModule('/src/core/ReplayEngine.ts');
+  const { StrainField } = await vite.ssrLoadModule('/src/core/StrainField.ts');
+  const { PhysicsWorld } = await vite.ssrLoadModule('/src/core/PhysicsWorld.ts');
+  const { SpatialPacketGrid } = await vite.ssrLoadModule('/src/core/SpatialPacketGrid.ts');
+  const { KING_ERASER_SPEC, resolveKingEraserVisual } = await vite.ssrLoadModule('/src/data/StationeryCatalog.ts');
+  const { pickLiveReaction } = await vite.ssrLoadModule('/src/data/LiveReactionLines.ts');
+
+  // V3-1. 描画ループ停止（arcTo 負半径 IndexSizeError）対策
+  assert.equal(clampRadius(-0.202886), 0, '負の半径は0にクランプ');
+  assert.equal(clampRadius(Number.NaN), 0, 'NaN半径は0');
+  assert.equal(safeFrameDelta(1000, 1009), 0, '初回rAFで now < prev でも dt は負にならない');
+  assert.equal(safeFrameDelta(0, -5000), 0.1, 'タブ復帰時の巨大dtは0.1sに制限');
+  {
+    const negCanvas = createMockCanvas();
+    let negativeRadiusCalls = 0;
+    negCanvas._ctx.arcTo = (_a, _b, _c, _d, r) => {
+      if (r < 0) negativeRadiusCalls++;
+    };
+    negCanvas._ctx.arc = (_x, _y, r) => {
+      if (r < 0) negativeRadiusCalls++;
+    };
+    vm.onUiAction({ type: 'OPEN_MODAL', modal: 'TUTORIAL' });
+    vm.onUiAction({ type: 'SET_TUTORIAL_TAB', tab: 'CONTROLS' });
+    const tst = vm.update(1 / 60);
+    for (const clock of [-0.0095, -1.3, 0, 2.1]) {
+      tut.drawModal(negCanvas._ctx, tst, 1920, 540, clock, () => {});
+    }
+    vm.onUiAction({ type: 'CLOSE_MODAL' });
+    assert.equal(negativeRadiusCalls, 0, '負のclock（初回フレーム）でも負半径の arc/arcTo を呼ばない');
+    // Renderer に負の dt を渡しても例外にならない
+    const wideRenderer = new Renderer(negCanvas, (id) => stageRepo.getNpc(id));
+    wideRenderer.resize(1920, 540, 1);
+    wideRenderer.render(vm.update(1 / 60), -0.009);
+    assert.equal(negativeRadiusCalls, 0, 'Renderer に負のdtを渡しても負半径なし');
+  }
+
+  // V3-2. 共有URL修正（itch.io ストアページはクエリをiframeへ転送しない）
+  const STORE = 'https://k1031oct.itch.io/ruler-flick';
+  assert.deepEqual(
+    resolvePlayableBaseUrl(STORE, { protocol: 'https:', hostname: 'html-classic.itch.zone', origin: 'https://html-classic.itch.zone', pathname: '/html/123/index.html' }),
+    { baseUrl: 'https://html-classic.itch.zone/html/123/index.html', paramsReachGame: true },
+    'itch.io 埋め込みフレーム内では直接プレイできるURLを使う'
+  );
+  assert.equal(
+    resolvePlayableBaseUrl(STORE, { protocol: 'https:', hostname: 'k1031oct.itch.io', origin: 'https://k1031oct.itch.io', pathname: '/ruler-flick' }).paramsReachGame,
+    false,
+    'ストアページURLはパラメータが届かない扱い'
+  );
+  assert.equal(
+    resolvePlayableBaseUrl(STORE, { protocol: 'https:', hostname: 'app.rulerflick.local', origin: 'https://app.rulerflick.local', pathname: '/index.html' }).baseUrl,
+    STORE,
+    'デスクトップ版(WebView2仮想ホスト)はストアURLへフォールバック'
+  );
+  assert.ok(!JSON.stringify(RULER_FLICK_SHARE_CONFIG).includes('pathforest'), '誤ったitch.ioユーザー名を含まない');
+  {
+    const re = new ReplayEngine();
+    re.beginRecording({ seed: 99, stageNumber: 2, rules: DEFAULT_STANDARD_RULE, p1Loadout: vm['progressRepo'].getActiveLoadout(), p2Loadout: vm['progressRepo'].getActiveLoadout(), drafts: [] });
+    re.recordShot({ actor: 'P1', anchorLocal: { x: 1, y: 0 }, launchDirWorld: { x: 0, y: 1 }, chargePower: 0.7, pieceId: 'king_p1' });
+    const kit = new SeriesShareKit(RULER_FLICK_SHARE_CONFIG, re);
+    const share = kit.resolveReplayShare({ protocol: 'https:', hostname: 'html-classic.itch.zone', origin: 'https://html-classic.itch.zone', pathname: '/html/123/index.html' });
+    assert.equal(share.isReplayLink, true);
+    assert.ok(share.url.startsWith('https://html-classic.itch.zone/html/123/index.html?replay='), 'リプレイ付き直接プレイURL');
+    const parsed = ReplayEngine.parseFromParam(new URL(share.url).search);
+    assert.equal(parsed?.shots[0].pieceId, 'king_p1', '王様を弾いたショットの駒IDがURL往復で保持される');
+    const desktopShare = kit.resolveReplayShare({ protocol: 'https:', hostname: 'app.rulerflick.local', origin: 'https://app.rulerflick.local', pathname: '/index.html' });
+    assert.equal(desktopShare.url, STORE, 'デスクトップ版は壊れたリンクではなくストアURLを共有');
+  }
+
+  // V3-3. ルールコード RF3（無重力・王様護衛）と RF2 後方互換
+  const kgRule = { ...DEFAULT_STANDARD_RULE, zeroGMode: 'ALWAYS', matchRule: 'KINGS_GUARD' };
+  const code3 = RulePresetStore.encodeRuleCode(kgRule);
+  assert.ok(code3.startsWith('RF3-') && code3.endsWith('-2-1'), `RF3コード: ${code3}`);
+  assert.deepEqual(RulePresetStore.decodeRuleCode(code3), kgRule, 'RF3 往復一致');
+  const legacy = RulePresetStore.decodeRuleCode('RF2-1F-1-0-0-10');
+  assert.equal(legacy?.zeroGMode, 'OFF', '旧RF2コードは無重力OFF（旧リプレイ再現性）');
+  assert.equal(legacy?.matchRule, 'STANDARD');
+
+  // V3-4. 空間歪み場：圧縮波の運動量保存 ＆ 密度結合 α
+  {
+    const field = new StrainField(40, 30, () => 0.3);
+    field.releasePulse('b1', { x: 4, y: 0 }, { x: 0, y: 1 }, 100, 10);
+    let sumY = 0;
+    let sumZ = 0;
+    for (let i = 0; i < 64 && field.hasActivePulses(); i++) {
+      for (const t of field.transferPulses(() => ({ x: 0, y: 0 }))) {
+        sumY += t.impulse.y;
+        sumZ += t.impulse.z;
+      }
+    }
+    assert.ok(!field.hasActivePulses(), '圧縮波は有限ステップで受け渡し完了');
+    assert.ok(Math.abs(sumY - 100) < 1e-6, `物体に届く運動量が入力と一致 (${sumY})`);
+    assert.ok(Math.abs(sumZ - 10) < 1e-6, 'ホップ成分も保存');
+    assert.ok(StrainField.strainPotential({ x: 0, y: 0 }, { x: 3, y: 4 }) === 12.5, 'U = ½k|Δx|²');
+  }
+
+  // V3-5. 無重力タイム（浮遊・外周バリア・重力復帰ショック）
+  {
+    const st = stageRepo.getStageConfig(1);
+    const grid = new SpatialPacketGrid(st);
+    const w = new PhysicsWorld(st, grid);
+    const spec = rulerRepo.getVisualRuler('acrylic_15cm', 'skin_clear_blue', 'P1');
+    w.addRuler('ruler_p1', 'P1', spec, { x: 0, y: -10 }, 0);
+    w.addRuler('king_p1', 'P1', resolveKingEraserVisual('P1'), { x: 10, y: -10 }, 0);
+    assert.ok(w.densityCouplingAlpha(spec) < 0.05, '定規の密度結合αは極小（他者の風圧では動かない）');
+    w.enterZeroGravity();
+    for (let i = 0; i < 40; i++) w.stepFixed();
+    assert.ok(w.rulers[0].body.position.z > spec.thickness * 0.5 + 0.7, `無重力で定規が浮き上がる (z=${w.rulers[0].body.position.z.toFixed(2)})`);
+    w.applyEdgeSnapImpulse('ruler_p1', { x: 0, y: 0 }, { x: 1, y: 0 }, 1.0);
+    let bounces = 0;
+    for (let i = 0; i < 300; i++) bounces += w.stepFixed().barrierBounces.length;
+    assert.ok(bounces > 0, '外周バリアで反射する');
+    assert.ok(!w.rulers[0].isFallen, '無重力タイム中はバリアで場外に出ない');
+    w.exitZeroGravity();
+    assert.equal(w.world.gravity.z, -98, '重力復帰');
+    for (let i = 0; i < 120; i++) w.stepFixed();
+    assert.ok(w.rulers[1].body.position.z < KING_ERASER_SPEC.thickness + 0.3, `重力復帰で王様消しゴムも机へ叩きつけられる (z=${w.rulers[1].body.position.z.toFixed(2)}, fallen=${w.rulers[1].isFallen})`);
+    assert.equal(KING_ERASER_SPEC.mass, 3.5, '王様消しゴムは通常定規の約3.5倍の質量');
+  }
+
+  // V3-6. 王様護衛（KING'S GUARD）：王様を落としたら即勝利 ＆ AIの防衛/狙撃
+  setEditionOverrideForTest('FULL');
+  {
+    const kgRuleRepo = new RulePresetRepository();
+    kgRuleRepo.updateRules('SOLO', { draftEnabled: false, matchRule: 'KINGS_GUARD', zeroGMode: 'OFF', roundsToWin: 1 });
+    const kvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), kgRuleRepo, sound, gifExporter);
+    kvm.onUiAction({ type: 'CLOSE_MODAL' });
+    kvm.startSoloBattle(3, 2468);
+    const ks = kvm.update(1 / 60);
+    assert.equal(ks.matchRule, 'KINGS_GUARD');
+    assert.equal(ks.rulers.filter((r) => r.isKing).length, 2, '双方に王様消しゴム');
+    assert.ok(ks.liveSpeech && ks.liveSpeech.text.length > 0, '試合開始時のライブ発言');
+    // 王様をクリックすると操作対象が王様になる
+    const kingP1 = kvm['physicsWorld'].rulers.find((r) => r.id === 'king_p1');
+    const q = kvm.queryInteractiveRuler({ x: kingP1.body.position.x, y: kingP1.body.position.y });
+    assert.equal(q?.spec.isKingEraser, true, '自軍の王様を直接選んで弾ける');
+    // AI：自軍王様が端にいると緊急回避
+    const kingP2 = kvm['physicsWorld'].rulers.find((r) => r.id === 'king_p2');
+    kingP2.body.position.set(0, kvm['stageConfig'].deskHeight * 0.5 - 2.5, kingP2.body.position.z);
+    const plan = kvm['aiController'].computeKingsGuardShot(
+      { ruler: kvm['findPiece']('P2', 'RULER'), king: kingP2 },
+      { ruler: kvm['findPiece']('P1', 'RULER'), king: kingP1 },
+      [],
+      kvm['packetGrid'],
+      kvm['stageConfig'],
+      'fortress',
+      new (await vite.ssrLoadModule('/src/core/PRNG.ts')).PRNG(7)
+    );
+    assert.equal(plan?.intent, 'EVADE', '王様ピンチ時は王様自身を弾いて緊急回避');
+    assert.equal(plan?.pieceId, 'king_p2');
+    // 相手の王様を机から落とす → 即勝利
+    kingP2.body.position.set(0, kvm['stageConfig'].deskHeight * 0.5 + 6, -3);
+    kingP2.isFallen = true;
+    kvm['turnPhase'] = 'SIMULATING';
+    let winner = null;
+    for (let f = 0; f < 120; f++) {
+      const s2 = kvm.update(1 / 60);
+      if (s2.turnPhase === 'MATCH_RESULT') {
+        winner = s2.matchWinner;
+        break;
+      }
+    }
+    assert.equal(winner, 'P1', '相手の王様を落とした側が即勝利');
+  }
+
+  // V3-7. 無重力タイムのターン進行（EVENT: 3ターンごとに2ターン → 重力復帰ショック）
+  {
+    const zRuleRepo = new RulePresetRepository();
+    zRuleRepo.updateRules('VERSUS', { draftEnabled: false, matchRule: 'STANDARD', zeroGMode: 'EVENT' });
+    const zvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), zRuleRepo, sound, gifExporter);
+    zvm.onUiAction({ type: 'CLOSE_MODAL' });
+    zvm.startVersusBattle('HOTSEAT_PC', 1357, 6);
+    const seen = { zeroG: false, shock: false };
+    for (let turn = 0; turn < 8; turn++) {
+      const st = zvm.update(1 / 60);
+      if (st.turnPhase === 'MATCH_RESULT') break;
+      zvm['executeActorShot'](st.activeActor, { x: 0, y: 0 }, { x: 1, y: 0 }, 0.08, false);
+      for (let f = 0; f < 600; f++) {
+        const s3 = zvm.update(1 / 60);
+        if (s3.zeroG.active) seen.zeroG = true;
+        if (s3.zeroG.shockwaveProgress >= 0) seen.shock = true;
+        if (s3.turnPhase === 'AIM' || s3.turnPhase === 'MATCH_RESULT') break;
+      }
+    }
+    assert.ok(seen.zeroG, '3ターン経過で無重力タイムが発動');
+    assert.ok(seen.shock, '無重力2ターン後に重力復帰ショックが発生');
+  }
+
+  // V3-8. ライブ発言カタログ & ウィザード
+  assert.ok(pickLiveReaction('tank_boss', 'KING_PINCH', 3).text.length > 0);
+  {
+    const wvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), new RulePresetRepository(), sound, gifExporter);
+    wvm.onUiAction({ type: 'CLOSE_MODAL' });
+    wvm.onUiAction({ type: 'OPEN_MODE_WIZARD' });
+    assert.equal(wvm.update(1 / 60).modeWizard.open, true);
+    wvm.onUiAction({ type: 'WIZARD_PICK_PLAYERS', players: 'SOLO' });
+    assert.equal(wvm.update(1 / 60).modeWizard.step, 1);
+    wvm.onUiAction({ type: 'WIZARD_PICK_RULE', rule: 'KINGS_GUARD' });
+    const ws = wvm.update(1 / 60);
+    assert.equal(ws.route, 'SOLO_SELECT', 'ウィザード完了でステージ選択へ');
+    assert.equal(ws.soloRules.matchRule, 'KINGS_GUARD', '選んだルールが反映される');
+    renderer.render(ws, 1 / 60);
+  }
+
+  console.log(`ALL V3.0 ZERO-G & KING'S GUARD + V2.7 SERIES FOUNDATION TESTS PASSED! (Settle frames: ${framesUntilAim})`);
 } finally {
   await vite.close();
 }

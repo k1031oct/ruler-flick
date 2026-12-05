@@ -12,6 +12,8 @@ export interface TurnShotRecord {
   readonly anchorLocal: Vec2;
   readonly launchDirWorld: Vec2;
   readonly chargePower: number;
+  /** 【V3.0 王様護衛】弾いた駒のID（省略時はその手番の定規 = V2.x 互換） */
+  readonly pieceId?: string;
 }
 
 /**
@@ -100,7 +102,8 @@ export class ReplayEngine {
         x: Math.round(shot.launchDirWorld.x * 10000) / 10000,
         y: Math.round(shot.launchDirWorld.y * 10000) / 10000
       },
-      chargePower: Math.round(shot.chargePower * 1000) / 1000
+      chargePower: Math.round(shot.chargePower * 1000) / 1000,
+      ...(shot.pieceId ? { pieceId: shot.pieceId } : {})
     });
   }
 

@@ -34,7 +34,7 @@ export function chalkRoundRect(
   h: number,
   r: number
 ): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
+  const rad = Math.max(0, Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5));
   ctx.beginPath();
   ctx.moveTo(x + rad, y);
   ctx.arcTo(x + w, y, x + w, y + h, rad);
@@ -58,6 +58,10 @@ export interface TopHudRenderParams {
   readonly showInfoToggle?: boolean;
   readonly isInfoActive?: boolean;
   readonly isWebDemo?: boolean;
+  /** 【V3.0】左セクションに点滅表示する状態ピクトグラム（文字なし） */
+  readonly statusPictogram?: 'ZERO_G' | null;
+  /** 点滅アニメーション用の時計 */
+  readonly clock?: number;
   readonly registerHit: RegisterHitFn;
 }
 
@@ -241,6 +245,36 @@ export class SeriesShell {
           p.registerHit
         );
       }
+    }
+
+    // 1.5 【V3.0】状態ピクトグラム（無重力：浮かぶ定規＋上向き波線、点滅）
+    if (p.statusPictogram === 'ZERO_G') {
+      const blink = 0.55 + 0.45 * Math.abs(Math.sin((p.clock ?? 0) * 4.2));
+      const ix = leftCursor + 4;
+      ctx.save();
+      ctx.globalAlpha = blink;
+      ctx.fillStyle = SERIES_COLORS.bgPrimary;
+      ctx.strokeStyle = SERIES_COLORS.accentPhysics;
+      ctx.lineWidth = 1.6;
+      chalkRoundRect(ctx, ix, topY, innerH, innerH, 9);
+      ctx.fill();
+      ctx.stroke();
+      const bob = Math.sin((p.clock ?? 0) * 2.6) * 2;
+      ctx.translate(ix + innerH * 0.5, topY + innerH * 0.5 + bob);
+      ctx.rotate(-0.25);
+      ctx.fillStyle = SERIES_COLORS.accentPhysics;
+      ctx.fillRect(-11, -3.5, 22, 7);
+      ctx.rotate(0.25);
+      ctx.strokeStyle = SERIES_COLORS.accentPhysics;
+      ctx.lineWidth = 1.4;
+      for (const dx of [-7, 0, 7]) {
+        ctx.beginPath();
+        ctx.moveTo(dx, 14);
+        ctx.quadraticCurveTo(dx + 2.5, 10, dx, 7);
+        ctx.stroke();
+      }
+      ctx.restore();
+      leftCursor += innerH + 8;
     }
 
     // 2. 中央セクション：等幅フォント計器ディスプレイ

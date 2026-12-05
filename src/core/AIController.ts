@@ -9,6 +9,10 @@ export interface AIShotPlan {
   readonly anchorLocal: Vec2;
   readonly launchDirWorld: Vec2;
   readonly chargePower: number;
+  /** 【V3.0】弾く駒のID（省略時は手番の定規） */
+  readonly pieceId?: string;
+  /** 【V3.0 王様護衛】AIの意図：狙撃 / 王様の緊急回避 / 盾崩し */
+  readonly intent?: 'SNIPE' | 'EVADE' | 'BREAK_SHIELD';
 }
 
 /**
@@ -177,6 +181,63 @@ export class AIController {
     }
 
     return score;
+  }
+
+  /**
+   * 【V3.0 王様護衛（KING'S GUARD）】防衛・狙撃評価ルーチン
+   *  ① 自軍の王様が机の端に近い → 王様自身を中央へ弾いて緊急回避
+   *  ② 相手の定規が自軍の王様に迫っている（慎重派・重戦車）→ 自分の定規で相手の盾/突撃役を崩す
+   *  ③ それ以外 → 生き残っている駒で相手の王様を狙撃（定規が落ちていたら王様で体当たり）
+   */
+  public computeKingsGuardShot(
+    own: { readonly ruler: RulerBodyEntity | null; readonly king: RulerBodyEntity | null },
+    rival: { readonly ruler: RulerBodyEntity | null; readonly king: RulerBodyEntity | null },
+    obstacles: ReadonlyArray<ObstacleBodyEntity>,
+    packetGrid: SpatialPacketGrid,
+    stage: StageConfig,
+    persona: AiPersonaStyle,
+    rng: PRNG
+  ): AIShotPlan | null {
+    const halfW = stage.deskWidth * 0.5;
+    const halfH = stage.deskHeight * 0.5;
+    const ownKing = own.king && !own.king.isFallen ? own.king : null;
+    const ownRuler = own.ruler && !own.ruler.isFallen ? own.ruler : null;
+    const rivalKing = rival.king && !rival.king.isFallen ? rival.king : null;
+    const rivalRuler = rival.ruler && !rival.ruler.isFallen ? rival.ruler : null;
+
+    if (ownKing) {
+      const kx = ownKing.body.position.x;
+      const ky = ownKing.body.position.y;
+      const edgeGap = Math.min(halfW - Math.abs(kx), halfH - Math.abs(ky));
+      const evadeThreshold = persona === 'fortress' || persona === 'tank_boss' ? 8.5 : 6.0;
+      if (edgeGap < evadeThreshold || (!ownRuler && !rivalKing)) {
+        const toCenter = Math.atan2(-ky, -kx) + (rng.next() - 0.5) * 0.25;
+        const dist = Math.hypot(kx, ky);
+        return {
+          pieceId: ownKing.id,
+          intent: 'EVADE',
+          anchorLocal: { x: 0, y: 0 },
+          launchDirWorld: { x: Math.cos(toCenter), y: Math.sin(toCenter) },
+          chargePower: Math.max(0.35, Math.min(0.8, 0.3 + dist * 0.012 + (8 - edgeGap) * 0.03))
+        };
+      }
+      const defensive = persona === 'fortress' || persona === 'tank_boss';
+      if (defensive && ownRuler && rivalRuler) {
+        const threat = Math.hypot(rivalRuler.body.position.x - kx, rivalRuler.body.position.y - ky);
+        if (threat < 14) {
+          const plan = this.computeBestShot(ownRuler, rivalRuler, obstacles, packetGrid, stage, persona, rng);
+          return { ...plan, pieceId: ownRuler.id, intent: 'BREAK_SHIELD' };
+        }
+      }
+    }
+
+    if (rivalKing) {
+      const shooter = ownRuler ?? ownKing;
+      if (!shooter) return null;
+      const plan = this.computeBestShot(shooter, rivalKing, obstacles, packetGrid, stage, persona, rng);
+      return { ...plan, pieceId: shooter.id, intent: 'SNIPE' };
+    }
+    return null;
   }
 
   private clampToSpec(ruler: RulerBodyEntity, lx: number, ly: number): Vec2 {

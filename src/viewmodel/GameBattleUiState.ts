@@ -65,6 +65,48 @@ export interface RulerRenderState {
   };
   readonly speed: number;
   readonly fallAnimProgress: number;
+  /** 【V3.0】王様消しゴム（VIP）か */
+  readonly isKing: boolean;
+  /** 【V3.0】王様が机の端に近い危険度 (0..1, 1で落下寸前) */
+  readonly kingDanger: number;
+  /** 【V3.0】現在操作中の駒か */
+  readonly isControlled: boolean;
+}
+
+/** 【V3.0】空間歪み場で舞うチョーク粉・消しカス */
+export interface DustMoteRenderState {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly lifeRatio: number;
+  readonly kind: 0 | 1;
+}
+
+/** 【V3.0】無重力タイム */
+export interface ZeroGRenderState {
+  readonly active: boolean;
+  /** 突入・復帰演出の経過秒 */
+  readonly transitionSec: number;
+  /** 重力復帰ショック（ドン！）の衝撃波進行 (0..1, -1 で非表示) */
+  readonly shockwaveProgress: number;
+  readonly turnsLeft: number;
+  /** 机4辺の反発力場（窓サッシ反射壁）が出ているか */
+  readonly barrier: boolean;
+}
+
+/** 【V3.0】対戦相手のライブ発言（吹き出し） */
+export interface LiveSpeechState {
+  readonly speaker: 'OPPONENT' | 'PLAYER';
+  readonly text: string;
+  readonly ageSec: number;
+  readonly mood: 'happy' | 'shock' | 'panic' | 'smug' | 'calm';
+}
+
+/** 【V3.0】ホーム画面ウィザード（ステップ式モード選択） */
+export interface ModeWizardState {
+  readonly open: boolean;
+  readonly step: 0 | 1;
+  readonly players: 'SOLO' | 'VERSUS' | null;
 }
 
 export interface ObstacleRenderState {
@@ -222,4 +264,12 @@ export interface GameBattleUiState {
   readonly cursorState: PencilCursorRenderState;
   readonly effects: ReadonlyArray<VisualEffectItem>;
   readonly bannerProgress: number;
+
+  // ---- V3.0 ZERO-G & KING'S GUARD ----
+  readonly matchRule: GameRuleConfig['matchRule'];
+  readonly zeroG: ZeroGRenderState;
+  readonly dustMotes: ReadonlyArray<DustMoteRenderState>;
+  readonly liveSpeech: LiveSpeechState | null;
+  readonly modeWizard: ModeWizardState;
+  readonly showMiniGuide: boolean;
 }

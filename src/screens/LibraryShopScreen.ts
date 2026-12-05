@@ -1,5 +1,5 @@
 import { isCatalogItemAvailableInCurrentEdition } from '../data/EditionConfig';
-import type { StationeryCategory } from '../data/StationeryCatalog';
+import type { RulerSpecId, StationeryCategory } from '../data/StationeryCatalog';
 import { CatalogShopModal, type CatalogCardItem, type CatalogTabDef } from '../ui/CatalogShopModal';
 import { SERIES_COLORS } from '../ui/SeriesShell';
 import type { GameBattleUiState } from '../viewmodel/GameBattleUiState';
@@ -30,7 +30,7 @@ export class LibraryShopScreen {
           id: r.id,
           title: `Lv.${r.rank} ${r.name}`,
           pricePt: r.pricePt,
-          owned: state.playerProfile.ownedRulers.includes(r.id),
+          owned: state.playerProfile.ownedRulers.includes(r.id as RulerSpecId),
           equipped: state.playerProfile.equippedRulerId === r.id,
           isDemoLocked: !isCatalogItemAvailableInCurrentEdition('RULERS', r.id),
           swatchColor: r.isDualBevel ? SERIES_COLORS.accentPhysics : r.isCombTeeth ? SERIES_COLORS.accentDanger : SERIES_COLORS.accentPrimary,

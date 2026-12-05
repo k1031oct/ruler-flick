@@ -1,6 +1,6 @@
 {
   "name": "ruler-flick",
-  "version": "2.7.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "SURREAL SCHOOL LAB [01/06] - Top-down 2.5D/3D hybrid physics & spatial packet environment micro-game",
