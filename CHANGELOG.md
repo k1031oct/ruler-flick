@@ -4,7 +4,7 @@ All notable changes to **RULER FLICK** (SURREAL SCHOOL LAB / 4D SPACE MICRO-GAME
 
 ---
 
-## [Unreleased] - 2026-12-05 — 2.5D化・ライティング・シェーダー・イラスト素材（バージョン番号は未更新・未デプロイ）
+## [3.1.0] - 2026-12-05 — 2.5D化・ライティング・シェーダー・イラスト素材
 
 ### Added
 - **2.5D 描画（Three.js）`src/render/three/`**: 机（天板・引き出し・脚）、定規（押し出し形状＋曲がり）、障害物（ボトル・鉛筆・三角クリップ・消しゴム）を立体化。物理と操作は従来どおり。2D キャンバスは HUD・吹き出し・粒子の重ね描き専用。
@@ -16,7 +16,7 @@ All notable changes to **RULER FLICK** (SURREAL SCHOOL LAB / 4D SPACE MICRO-GAME
 ### Changed
 - 3D ワールドは遅延読み込み（Web 版: 本体 137KB＋3D 152KB gzip）。Windows 版（FULL）は単一 bundle.html のため 1 本にまとめてビルド。
 
-## [Unreleased] - 2026-12-05 — グラフィック＆キャラクター強化（バージョン番号は未更新・未デプロイ）
+## [3.1.0] - 2026-12-05 — グラフィック＆キャラクター強化
 
 ### Added
 - **シリーズ共通 FX モジュール `src/render/fx/`**（第2弾以降もそのまま使える、画像素材なし・Canvas 2D のみ）
