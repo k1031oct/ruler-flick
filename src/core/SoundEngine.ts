@@ -2,7 +2,8 @@ import { SeriesAudioKit } from '../audio/SeriesAudioKit';
 import type { DeskTheme } from '../data/StageData';
 
 /**
- * Web Audio API リアルタイム波形合成サウンドエンジン V2.5
+ * Web Audio API リアルタイム波形合成サウンドエンジン V3.0
+ * ・V3.0: 物理SEをモーダル合成（打撃ノイズ＋材質共鳴）の泥臭いリアリズム音響へ刷新
  * ・物理効果音 8種 + UI効果音 + 静電気バチッと放電音
  * ・シュールな放課後の教室プロシージャル環境音 (蛍光灯ハム・秒針・窓風・遠い校庭残響)
  */
@@ -279,111 +280,137 @@ export class SoundEngine {
     zapOsc.stop(now + 0.05);
   }
 
-  public playPress(): void {
+  // ───────────────────────────────────────────────────────────────
+  // 【V3.0】泥臭いリアリズム音響：ピッチスイープのポップSEを廃止し、
+  // 「短いノイズ打撃トランジェント ＋ 材質ごとの非整数倍モード共鳴（減衰正弦）」のモーダル合成で
+  // プラスチック定規・ゴム消しゴム・木の天板の質量と硬さを表現する
+  // ───────────────────────────────────────────────────────────────
+
+  /** 材質ごとの共鳴モード [周波数Hz, 減衰秒, 相対ゲイン] */
+  private static readonly MATERIAL_MODES: Record<'plastic' | 'wood' | 'rubber' | 'floor', ReadonlyArray<readonly [number, number, number]>> = {
+    // アクリル/プラ定規：硬く短い中高域の鳴り
+    plastic: [
+      [1480, 0.045, 1.0],
+      [2630, 0.03, 0.55],
+      [3910, 0.02, 0.3]
+    ],
+    // 木の天板：低中域のボディ鳴り（机の共鳴）
+    wood: [
+      [148, 0.16, 1.0],
+      [262, 0.11, 0.7],
+      [431, 0.07, 0.45],
+      [687, 0.045, 0.25]
+    ],
+    // ゴム消しゴム：鈍く、すぐ減衰する
+    rubber: [
+      [210, 0.05, 1.0],
+      [380, 0.03, 0.4]
+    ],
+    // 教室の床（リノリウム）：重く鈍い
+    floor: [
+      [92, 0.2, 1.0],
+      [173, 0.12, 0.55],
+      [318, 0.06, 0.3]
+    ]
+  };
+
+  private playModalImpact(
+    material: 'plastic' | 'wood' | 'rubber' | 'floor',
+    gain: number,
+    startOffsetSec = 0,
+    detuneSpread = 0.06
+  ): void {
     if (!this.ensureReady()) return;
     const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(210, now);
-    osc.frequency.exponentialRampToValueAtTime(68, now + 0.045);
-    gain.gain.setValueAtTime(0.28, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
-    osc.connect(gain);
-    gain.connect(this.masterGain!);
-    osc.start(now);
-    osc.stop(now + 0.055);
+    const t0 = ctx.currentTime + startOffsetSec;
+    const g = Math.max(0, Math.min(1.2, gain));
+    for (const [freq, decay, rel] of SoundEngine.MATERIAL_MODES[material]) {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = 'sine';
+      // 衝突ごとに微妙に鳴りが変わるよう個体差デチューン（ピッチスイープはしない）
+      osc.frequency.setValueAtTime(freq * (1 + (Math.random() - 0.5) * detuneSpread), t0);
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(g * rel * 0.32, t0 + 0.0015);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + decay);
+      osc.connect(env);
+      env.connect(this.masterGain!);
+      osc.start(t0);
+      osc.stop(t0 + decay + 0.01);
+    }
   }
 
-  public playCreak(bendRatio: number): void {
-    if (!this.ensureReady()) return;
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    if (now - this.lastCreakTime < 0.065) return;
-    this.lastCreakTime = now;
-
-    const clamped = Math.max(0, Math.min(1, bendRatio));
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    const baseFreq = 320 + clamped * 460 + (Math.random() - 0.5) * 45;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.linearRampToValueAtTime(baseFreq * 1.08, now + 0.032);
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1100 + clamped * 800, now);
-    filter.Q.value = 6.0;
-    gain.gain.setValueAtTime(0.035 + clamped * 0.045, now);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.038);
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain!);
-    osc.start(now);
-    osc.stop(now + 0.04);
-  }
-
-  public playFlick(power: number): void {
+  /** 硬質な打撃トランジェント（短いフィルタードノイズ） */
+  private playNoiseTransient(
+    centerHz: number,
+    q: number,
+    gain: number,
+    durSec: number,
+    startOffsetSec = 0,
+    filterType: BiquadFilterType = 'bandpass'
+  ): void {
     if (!this.ensureReady() || !this.whiteNoiseBuffer) return;
     const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const p = Math.max(0.1, Math.min(1.0, power));
-
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.whiteNoiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1850 + p * 1650, now);
-    bp.Q.setValueAtTime(2.8, now);
-    const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(0.45 + p * 0.45, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    noise.connect(bp);
-    bp.connect(nGain);
-    nGain.connect(this.masterGain!);
-    noise.start(now);
-    noise.stop(now + 0.06);
-
-    const bodyOsc = ctx.createOscillator();
-    const bGain = ctx.createGain();
-    bodyOsc.type = 'triangle';
-    bodyOsc.frequency.setValueAtTime(520 + p * 340, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(195, now + 0.075);
-    bGain.gain.setValueAtTime(0.26 * p, now);
-    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    bodyOsc.connect(bGain);
-    bGain.connect(this.masterGain!);
-    bodyOsc.start(now);
-    bodyOsc.stop(now + 0.085);
+    const t0 = ctx.currentTime + startOffsetSec;
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const f = ctx.createBiquadFilter();
+    f.type = filterType;
+    f.frequency.setValueAtTime(centerHz, t0);
+    f.Q.setValueAtTime(q, t0);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(Math.max(0.0001, gain), t0);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+    src.connect(f);
+    f.connect(env);
+    env.connect(this.masterGain!);
+    // 毎回ノイズの別区間を使って「同じ音」の機械感を消す
+    const offset = Math.random() * 0.8;
+    src.start(t0, offset);
+    src.stop(t0 + durSec + 0.01);
   }
 
-  public playHit(impact: number): void {
+  /** 鉛筆キャップを定規に押し当てる：鈍いプラスチックのコツッ */
+  public playPress(): void {
+    this.playNoiseTransient(2400, 1.2, 0.12, 0.012);
+    this.playModalImpact('plastic', 0.18, 0, 0.1);
+    this.playModalImpact('wood', 0.12);
+  }
+
+  /** 定規が反る：プラ板のミシッという軋み（狭帯域ノイズのざらつき） */
+  public playCreak(bendRatio: number): void {
     if (!this.ensureReady()) return;
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
+    const now = this.ctx!.currentTime;
+    if (now - this.lastCreakTime < 0.07) return;
+    this.lastCreakTime = now;
+    const clamped = Math.max(0, Math.min(1, bendRatio));
+    this.playNoiseTransient(900 + clamped * 1300 + (Math.random() - 0.5) * 200, 9, 0.025 + clamped * 0.05, 0.03);
+  }
+
+  /** 弾き出し：定規の縁から外れたキャップの「パチッ」＋机を叩く低いボディ鳴り */
+  public playFlick(power: number): void {
+    const p = Math.max(0.1, Math.min(1.0, power));
+    this.playNoiseTransient(4200, 0.9, 0.22 + p * 0.38, 0.018, 0, 'highpass');
+    this.playModalImpact('plastic', 0.35 + p * 0.5);
+    this.playModalImpact('wood', 0.25 + p * 0.55, 0.004);
+  }
+
+  /** 定規同士の衝突：乾いたプラの「カチッ」＋強い衝突ほど机が共鳴 */
+  public playHit(impact: number): void {
     const imp = Math.max(0.08, Math.min(1.0, impact));
-    const f1 = 1140 + imp * 420;
-    const f2 = f1 * 1.63;
+    this.playNoiseTransient(3000 + imp * 1500, 1.4, 0.12 + imp * 0.4, 0.014 + imp * 0.01);
+    this.playModalImpact('plastic', 0.3 + imp * 0.75);
+    if (imp > 0.25) {
+      this.playModalImpact('wood', (imp - 0.25) * 0.9, 0.003);
+    }
+  }
 
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    osc1.type = 'sine';
-    osc2.type = 'triangle';
-    osc1.frequency.setValueAtTime(f1, now);
-    osc1.frequency.exponentialRampToValueAtTime(f1 * 0.72, now + 0.07);
-    osc2.frequency.setValueAtTime(f2, now);
-    osc2.frequency.exponentialRampToValueAtTime(f2 * 0.68, now + 0.055);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.22 + imp * 0.52, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
-    osc1.connect(gain);
-    osc2.connect(gain);
-    gain.connect(this.masterGain!);
-    osc1.start(now);
-    osc2.start(now);
-    osc1.stop(now + 0.09);
-    osc2.stop(now + 0.09);
+  /** 王様消しゴム等のゴム衝突：鈍く重いボフッ */
+  public playRubberThud(impact: number): void {
+    const imp = Math.max(0.08, Math.min(1.0, impact));
+    this.playNoiseTransient(700, 0.8, 0.1 + imp * 0.25, 0.03, 0, 'lowpass');
+    this.playModalImpact('rubber', 0.45 + imp * 0.6);
+    this.playModalImpact('wood', imp * 0.7, 0.006);
   }
 
   public updateSlide(speed: number, airRatio: number): void {
@@ -398,57 +425,32 @@ export class SoundEngine {
 
   public playSnapDown(isWet: boolean): void {
     if (!this.ensureReady()) return;
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-
     if (isWet) {
-      const osc = ctx.createOscillator();
-      const bp = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(1180, now + 0.028);
-      osc.frequency.exponentialRampToValueAtTime(290, now + 0.075);
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(950, now);
-      bp.Q.value = 3.5;
-      gain.gain.setValueAtTime(0.26, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
-      osc.connect(bp);
-      bp.connect(gain);
-      gain.connect(this.masterGain!);
-      osc.start(now);
-      osc.stop(now + 0.09);
+      // 水滴に着地：ペチャッ（低域ノイズ＋鈍いボディ）
+      this.playNoiseTransient(650, 0.7, 0.22, 0.06, 0, 'lowpass');
+      this.playNoiseTransient(2800, 3, 0.05, 0.04, 0.008);
+      this.playModalImpact('wood', 0.25);
     } else {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(340, now);
-      osc.frequency.exponentialRampToValueAtTime(92, now + 0.045);
-      gain.gain.setValueAtTime(0.22, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
-      osc.connect(gain);
-      gain.connect(this.masterGain!);
-      osc.start(now);
-      osc.stop(now + 0.055);
+      // 乾いた天板に着地：コトッ
+      this.playNoiseTransient(1800, 1.1, 0.12, 0.012);
+      this.playModalImpact('wood', 0.45);
+      this.playModalImpact('plastic', 0.15, 0.002);
     }
   }
 
+  /** 机から落下：一拍置いて床に落ちる「カタン…カタッ」（ピッチ下降ヒューは廃止） */
   public playFall(): void {
     if (!this.ensureReady()) return;
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const sweep = ctx.createOscillator();
-    const sGain = ctx.createGain();
-    sweep.type = 'sine';
-    sweep.frequency.setValueAtTime(600, now);
-    sweep.frequency.exponentialRampToValueAtTime(110, now + 0.36);
-    sGain.gain.setValueAtTime(0.28, now);
-    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-    sweep.connect(sGain);
-    sGain.connect(this.masterGain!);
-    sweep.start(now);
-    sweep.stop(now + 0.39);
+    // 机の縁をこする短い擦過音
+    this.playNoiseTransient(1600, 2.0, 0.08, 0.06);
+    // 床へ着地 → 小さく2回バウンド
+    const land = 0.34;
+    this.playNoiseTransient(1200, 1.0, 0.25, 0.03, land);
+    this.playModalImpact('floor', 0.9, land);
+    this.playModalImpact('plastic', 0.5, land);
+    this.playModalImpact('plastic', 0.22, land + 0.13);
+    this.playModalImpact('floor', 0.3, land + 0.13);
+    this.playModalImpact('plastic', 0.08, land + 0.21);
   }
 
   public playResult(isWin: boolean): void {
@@ -476,57 +478,128 @@ export class SoundEngine {
     });
   }
 
-  public playUiClick(): void {
-    if (!this.ensureReady()) return;
+  // ───────────────────────────────────────────────────────────────
+  // 【V3.0】無重力タイム ＆ 王様護衛の音響
+  // ───────────────────────────────────────────────────────────────
+  private zeroGBus: GainNode | null = null;
+  private zeroGNodes: AudioScheduledSourceNode[] = [];
+
+  /** 無重力突入：低いうなりのアンビエントへ切り替え（教室アンビエントを絞る） */
+  public startZeroGAmbient(): void {
+    if (!this.ensureReady() || this.zeroGBus) return;
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(760, now);
-    osc.frequency.exponentialRampToValueAtTime(1120, now + 0.035);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-    osc.connect(gain);
-    gain.connect(this.masterGain!);
-    osc.start(now);
-    osc.stop(now + 0.045);
+    this.zeroGBus = ctx.createGain();
+    this.zeroGBus.gain.setValueAtTime(0.0001, now);
+    this.zeroGBus.gain.exponentialRampToValueAtTime(0.16, now + 0.8);
+    this.zeroGBus.connect(this.masterGain!);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 420;
+    lp.connect(this.zeroGBus);
+    [55, 82.4, 110.7].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      o.type = i === 1 ? 'triangle' : 'sine';
+      o.frequency.value = f;
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.frequency.value = 0.13 + i * 0.07;
+      lfoGain.gain.value = f * 0.012;
+      lfo.connect(lfoGain);
+      lfoGain.connect(o.frequency);
+      o.connect(lp);
+      o.start(now);
+      lfo.start(now);
+      this.zeroGNodes.push(o, lfo);
+    });
+    if (this.ambientBus) this.ambientBus.gain.setTargetAtTime(0.25, now, 0.3);
   }
 
-  public playPurchase(): void {
+  public stopZeroGAmbient(): void {
+    if (!this.ctx || !this.zeroGBus) return;
+    const now = this.ctx.currentTime;
+    this.zeroGBus.gain.setTargetAtTime(0.0001, now, 0.08);
+    const nodes = this.zeroGNodes;
+    for (const n of nodes) {
+      try {
+        n.stop(now + 0.5);
+      } catch {
+        // already stopped
+      }
+    }
+    this.zeroGNodes = [];
+    this.zeroGBus = null;
+    if (this.ambientBus) this.ambientBus.gain.setTargetAtTime(0.78, now, 0.4);
+  }
+
+  /** 重力復帰ショック：「ドン！」という重低音と机全体の共鳴 */
+  public playGravityReturnBoom(): void {
     if (!this.ensureReady()) return;
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    [880, 1318.5].forEach((f, idx) => {
-      const start = now + idx * 0.055;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(f, start);
-      gain.gain.setValueAtTime(0.22, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.20);
-      osc.connect(gain);
-      gain.connect(this.masterGain!);
-      osc.start(start);
-      osc.stop(start + 0.21);
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(62, now);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.7, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.6);
+    o.connect(g);
+    g.connect(this.masterGain!);
+    o.start(now);
+    o.stop(now + 0.62);
+    this.playNoiseTransient(260, 0.7, 0.5, 0.18, 0, 'lowpass');
+    this.playModalImpact('wood', 1.1);
+    this.playModalImpact('plastic', 0.4, 0.02);
+  }
+
+  /** 無重力中の外周バリア反射：窓サッシに当たる硬質な反射音 */
+  public playBarrierBounce(intensity: number): void {
+    const i = Math.max(0.1, Math.min(1, intensity));
+    this.playNoiseTransient(3600, 2.2, 0.08 + i * 0.2, 0.02);
+    this.playModalImpact('plastic', 0.25 + i * 0.4);
+  }
+
+  /** 王様消しゴム撃墜：短い王冠ファンファーレ（チョークで黒板を叩くリズム＋ベル） */
+  public playCrownFanfare(): void {
+    if (!this.ensureReady()) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5].forEach((f, idx) => {
+      const t = now + idx * (idx < 4 ? 0.09 : 0.14);
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+      o.connect(g);
+      g.connect(this.masterGain!);
+      o.start(t);
+      o.stop(t + 0.37);
+      this.playNoiseTransient(2300, 1.6, 0.05, 0.015, t - now);
     });
   }
 
-  public playUiDeny(): void {
+  /** UIタップ：黒板をチョークで軽く叩く乾いた音 */
+  public playUiClick(): void {
+    this.playNoiseTransient(2300, 1.6, 0.11, 0.018);
+    this.playModalImpact('wood', 0.08);
+  }
+
+  /** 購入・決定：赤ペン先生の判子押印音（シリーズ共通） */
+  public playPurchase(): void {
     if (!this.ensureReady()) return;
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.linearRampToValueAtTime(145, now + 0.09);
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
-    osc.connect(gain);
-    gain.connect(this.masterGain!);
-    osc.start(now);
-    osc.stop(now + 0.11);
+    this.audioKit.playHanamaruStamp();
+  }
+
+  /** 拒否：机を指で2回コンコン */
+  public playUiDeny(): void {
+    this.playModalImpact('wood', 0.35);
+    this.playNoiseTransient(1400, 1.2, 0.08, 0.015);
+    this.playModalImpact('wood', 0.28, 0.11);
+    this.playNoiseTransient(1400, 1.2, 0.06, 0.015, 0.11);
   }
 
   private ensureReady(): boolean {

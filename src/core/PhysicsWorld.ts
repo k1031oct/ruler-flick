@@ -7,6 +7,7 @@ import {
   type RulerPacketIntegrationResult,
   type SpatialPacketGrid
 } from './SpatialPacketGrid';
+import { StrainField, type StrainBodyProbe } from './StrainField';
 
 export type { Owner };
 
@@ -29,6 +30,10 @@ export interface RulerBodyEntity {
   /** 陽だまり滞在による熱膨張反り量 (0..0.6) */
   dynamicThermalWarp: number;
   isFallen: boolean;
+  /** 【V3.0 王様護衛】王冠つき巨大MONO消しゴム（VIP）か */
+  readonly isKing: boolean;
+  /** 無重力浮遊のホバー高さ位相（決定論的） */
+  readonly hoverPhase: number;
 }
 
 export interface ObstacleBodyEntity {
@@ -44,7 +49,16 @@ export interface PhysicsStepEvents {
   readonly impacts: Array<{ readonly position: Vec3; readonly intensity: number; readonly triggerHitStop: boolean }>;
   readonly snapDowns: Array<{ readonly rulerId: string; readonly position: Vec3; readonly isWet: boolean }>;
   readonly electroZaps: Array<{ readonly position: Vec3 }>;
+  /** 【V3.0】無重力中の外周バリア反射 */
+  readonly barrierBounces: Array<{ readonly position: Vec3; readonly intensity: number }>;
 }
+
+/** 空間の密度 ρ_space（密度結合定数 α = ρ_space / ρ_object の分子） */
+const RHO_SPACE = 0.0009;
+/** 無重力中は机面の支えを失い、物体が空間歪み場に強く結合する */
+const ZERO_G_COUPLING_MULT = 60;
+/** 無重力中の外周バリアの内側マージン(cm) */
+const ZERO_G_BARRIER_MARGIN = 2.2;
 
 export function extractEulerAndFlip(q: CANNON.Quaternion): { yaw: number; pitch: number; roll: number; isFlipped: boolean } {
   const localX = q.vmult(new CANNON.Vec3(1, 0, 0));
@@ -105,6 +119,14 @@ export class PhysicsWorld {
   public readonly world: CANNON.World;
   public readonly rulers: RulerBodyEntity[] = [];
   public readonly obstacles: ObstacleBodyEntity[] = [];
+  /** 【V3.0】マルチスケール空間歪み場（入力・航跡・渦・軽い粒子） */
+  public readonly strainField: StrainField;
+  private zeroGravity = false;
+  /** 机4辺の反発力場（無重力タイム中のみ。常時無重力モードでは無効＝場外へ漂流可能） */
+  private zeroGBarrier = true;
+  private zeroGClock = 0;
+  /** このフレームに圧縮波の受け渡し・バリア反射を受けた物体（速度急変を衝突と誤検出しないため） */
+  private readonly impulsedThisFrame = new Set<string>();
 
   private readonly rulerMat = new CANNON.Material('ruler');
   private readonly deskMat = new CANNON.Material('desk');
@@ -122,6 +144,7 @@ export class PhysicsWorld {
     private readonly packetGrid: SpatialPacketGrid,
     private readonly fallCriterion: 'COM' | 'EDGE_TOUCH' = 'COM'
   ) {
+    this.strainField = new StrainField(stage.deskWidth, stage.deskHeight, (x, y) => packetGrid.sampleAt(x, y).roughness);
     this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, 0, -98.0) });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     (this.world.solver as CANNON.GSSolver).iterations = 14;
@@ -141,12 +164,13 @@ export class PhysicsWorld {
 
   public addRuler(id: string, owner: Owner, spec: RulerSpec, startPos: Vec2, yawRad: number): RulerBodyEntity {
     const halfZ = Math.max(0.15, spec.thickness * 0.65);
+    const isKing = Boolean(spec.isKingEraser);
     const body = new CANNON.Body({
       mass: spec.mass,
       material: this.rulerMat,
       position: new CANNON.Vec3(startPos.x, startPos.y, halfZ + 0.02),
-      linearDamping: 0.03,
-      angularDamping: 0.16 * Math.max(0.25, 1 - 0.6 * spec.warpedSpinBonus),
+      linearDamping: isKing ? 0.08 : 0.03,
+      angularDamping: isKing ? 0.4 : 0.16 * Math.max(0.25, 1 - 0.6 * spec.warpedSpinBonus),
       allowSleep: false
     });
     if (spec.shapeKind === 'rect' || spec.shapeKind === 'comb') {
@@ -170,7 +194,9 @@ export class PhysicsWorld {
       bendDirectionLocal: { x: 0, y: 1 },
       electrostaticCharge: 0,
       dynamicThermalWarp: 0,
-      isFallen: false
+      isFallen: false,
+      isKing,
+      hoverPhase: (this.rulers.length * 2.399) % (Math.PI * 2)
     };
     this.rulers.push(entity);
     return entity;
@@ -248,7 +274,8 @@ export class PhysicsWorld {
 
     this.resetSettlementTrackers();
 
-    const { body, spec } = entity;
+    const { spec } = entity;
+    const body = entity.body;
     const clampedPower = Math.max(0.06, Math.min(1.4, chargePower));
     const powerScale = modifiers.powerScale ?? 1.0;
     const totalWarp = Math.min(1.0, spec.warpedSpinBonus + entity.dynamicThermalWarp);
@@ -258,12 +285,16 @@ export class PhysicsWorld {
     const whipBonus = 1.0 + (1.15 - Math.min(1.15, spec.stiffness)) * 0.42;
     const baseSpeed = (28.0 + clampedPower * 92.0) * whipBonus * powerScale;
     const impulseMag = baseSpeed * spec.mass;
-    const anchorOffsetWorld = body.quaternion.vmult(new CANNON.Vec3(anchorLocal.x, anchorLocal.y, 0));
     const verticalHop = (2.8 + clampedPower * 8.5 * spec.maxBendVisual * 3.2) * spec.mass * hopScale;
 
-    body.applyImpulse(
-      new CANNON.Vec3(launchDirWorld.x * impulseMag, launchDirWorld.y * impulseMag, verticalHop),
-      new CANNON.Vec3(anchorOffsetWorld.x * 0.68 * spinScale, anchorOffsetWorld.y * 0.68 * spinScale, 0.06)
+    // 【V3.0】速度ベクトルを直接与えず、つまんだ点に蓄えた弾性歪みを圧縮波として空間歪み場へ解放する。
+    // 圧縮波は接触点（てこの位置）で定規へ受け渡されるため、端なら回転・中心なら直進が自然に創発する。
+    this.strainField.releasePulse(
+      rulerId,
+      { x: anchorLocal.x * 0.68 * spinScale, y: anchorLocal.y * 0.68 * spinScale },
+      launchDirWorld,
+      impulseMag,
+      verticalHop
     );
 
     const { yaw } = extractEulerAndFlip(body.quaternion);
@@ -278,7 +309,8 @@ export class PhysicsWorld {
   }
 
   public stepFixed(): PhysicsStepEvents {
-    const events: PhysicsStepEvents = { impacts: [], snapDowns: [], electroZaps: [] };
+    const events: PhysicsStepEvents = { impacts: [], snapDowns: [], electroZaps: [], barrierBounces: [] };
+    this.impulsedThisFrame.clear();
     const dt = FIXED_DT;
     this.impactCooldownMs = Math.max(0, this.impactCooldownMs - dt * 1000);
 
@@ -321,8 +353,21 @@ export class PhysicsWorld {
         if (s === SUBSTEPS - 1) entity.packetSummary = result;
       }
 
+      this.applyStrainFieldCoupling();
       this.applyPairwiseInteractionsAndStackDamping(subDt, events);
       this.world.step(subDt);
+      if (this.zeroGravity) this.applyZeroGravityConstraints(subDt, events);
+    }
+
+    this.strainField.step(dt);
+    this.zeroGClock += dt;
+    this.replenishAmbientDust(dt);
+    for (const imp of events.impacts) {
+      // 衝突の瞬間、接触点からチョーク粉が舞う（王様消しゴム絡みなら消しカス）
+      const nearKing = this.rulers.some(
+        (r) => r.isKing && Math.hypot(r.body.position.x - imp.position.x, r.body.position.y - imp.position.y) < 5
+      );
+      this.strainField.spawnDust(imp.position.x, imp.position.y, 3 + Math.round(imp.intensity * 6), nearKing ? 1 : 0, 1.0);
     }
 
     const hw = this.stage.deskWidth * 0.5;
@@ -363,7 +408,7 @@ export class PhysicsWorld {
       entity.prevWetRatio = summary.wetRatio;
 
       const deltaV = Math.abs(body.velocity.length() - prevSpeeds[i]);
-      if (deltaV > 18.0 && this.impactCooldownMs <= 0 && events.impacts.length === 0) {
+      if (deltaV > 18.0 && this.impactCooldownMs <= 0 && events.impacts.length === 0 && !this.impulsedThisFrame.has(entity.id)) {
         const intensity = Math.min(1.0, deltaV / 75.0);
         events.impacts.push({ position: pos, intensity, triggerHitStop: intensity > 0.48 });
         this.impactCooldownMs = 75;
@@ -400,6 +445,204 @@ export class PhysicsWorld {
     this.updateSettlementState(dt);
 
     return events;
+  }
+
+  /**
+   * 【V3.0】空間歪み場との結合：
+   *  ① 解放された圧縮波を接触点の物体へ受け渡す（入力の唯一の経路）
+   *  ② 物体の航跡・カルマン渦を場へ書き込み、場の流れ・渦度から密度結合 α に応じた力を受ける
+   */
+  private applyStrainFieldCoupling(): void {
+    const transfers = this.strainField.transferPulses((bodyId, anchorLocal) => {
+      const ent = this.rulers.find((r) => r.id === bodyId);
+      if (!ent || ent.isFallen) return null;
+      const off = ent.body.quaternion.vmult(new CANNON.Vec3(anchorLocal.x, anchorLocal.y, 0));
+      return { x: ent.body.position.x + off.x, y: ent.body.position.y + off.y };
+    });
+    for (const t of transfers) {
+      const ent = this.rulers.find((r) => r.id === t.bodyId);
+      if (!ent) continue;
+      this.impulsedThisFrame.add(ent.id);
+      const off = ent.body.quaternion.vmult(new CANNON.Vec3(t.anchorLocal.x, t.anchorLocal.y, 0));
+      ent.body.applyImpulse(new CANNON.Vec3(t.impulse.x, t.impulse.y, t.impulse.z), new CANNON.Vec3(off.x, off.y, 0.06));
+    }
+
+    const probes: StrainBodyProbe[] = [];
+    for (const r of this.rulers) {
+      if (r.isFallen) continue;
+      probes.push({
+        id: r.id,
+        x: r.body.position.x,
+        y: r.body.position.y,
+        vx: r.body.velocity.x,
+        vy: r.body.velocity.y,
+        radius: Math.max(1.5, Math.max(r.spec.length, r.spec.width) * 0.5),
+        alpha: this.densityCouplingAlpha(r.spec) * (this.zeroGravity ? ZERO_G_COUPLING_MULT : 1)
+      });
+    }
+    const forces = this.strainField.coupleBodies(probes);
+    for (const r of this.rulers) {
+      const f = forces.get(r.id);
+      if (!f) continue;
+      r.body.force.x += f.fx * r.body.mass;
+      r.body.force.y += f.fy * r.body.mass;
+      r.body.torque.z += f.torqueZ * r.body.mass;
+    }
+  }
+
+  /** 密度結合定数 α = ρ_space / ρ_object */
+  public densityCouplingAlpha(spec: RulerSpec): number {
+    const volume = Math.max(0.5, spec.length * spec.width * spec.thickness);
+    const rho = spec.mass / volume;
+    return RHO_SPACE / Math.max(1e-4, rho);
+  }
+
+  // =========================================================================
+  // 【V3.0】無重力タイム（ZERO-G TIME）
+  // =========================================================================
+
+  public isZeroGravity(): boolean {
+    return this.zeroGravity;
+  }
+
+  /**
+   * 無重力突入：重力・机面摩擦がほぼゼロになり、すべての物体がフワッと浮き上がる
+   */
+  public enterZeroGravity(withBarrier = true): void {
+    if (this.zeroGravity) return;
+    this.zeroGravity = true;
+    this.zeroGBarrier = withBarrier;
+    this.zeroGClock = 0;
+    this.world.gravity.set(0, 0, 0);
+    this.packetGrid.setSurfaceCoupling(0);
+    this.strainField.setZeroGravity(true);
+    this.strainField.liftAllDust(3.0);
+    for (const r of this.rulers) {
+      if (r.isFallen) continue;
+      r.body.velocity.z += 2.4;
+      // ゆっくり回転・漂流を開始（決定論的位相）
+      r.body.angularVelocity.z += Math.sin(r.hoverPhase) * 0.35;
+    }
+    this.resetSettlementTrackers();
+  }
+
+  /**
+   * 重力復帰ショック：重低音とともに全物体が机へ叩きつけられ、端に浮いていた物体はバウンドで場外へ滑り落ちる
+   */
+  public exitZeroGravity(): void {
+    if (!this.zeroGravity) return;
+    this.zeroGravity = false;
+    this.world.gravity.set(0, 0, -98.0);
+    this.packetGrid.setSurfaceCoupling(1);
+    this.strainField.setZeroGravity(false);
+    const hw = this.stage.deskWidth * 0.5;
+    const hh = this.stage.deskHeight * 0.5;
+    for (const r of this.rulers) {
+      if (r.isFallen) continue;
+      const b = r.body;
+      b.velocity.z = -55;
+      // 着地バウンド：机の端に近いほど外向きに滑り出す（端ギリギリの物体が場外へ落ちるドラマ）
+      const edgeGapX = hw - Math.abs(b.position.x);
+      const edgeGapY = hh - Math.abs(b.position.y);
+      const SLIP_ZONE = 5.0;
+      if (edgeGapX < SLIP_ZONE) {
+        b.velocity.x += Math.sign(b.position.x) * (SLIP_ZONE - edgeGapX) * 4.5;
+      }
+      if (edgeGapY < SLIP_ZONE) {
+        b.velocity.y += Math.sign(b.position.y) * (SLIP_ZONE - edgeGapY) * 4.5;
+      }
+    }
+    this.resetSettlementTrackers();
+  }
+
+  private dustClock = 0;
+
+  /** 机上に常にうっすら残るチョーク粉（粉スポット優先）を決定論的に補充する */
+  private replenishAmbientDust(dt: number): void {
+    this.dustClock += dt;
+    if (this.dustClock < 0.4) return;
+    this.dustClock = 0;
+    if (this.strainField.dust.length >= 70) return;
+    const spots = this.stage.powderSpots ?? [];
+    const k = Math.floor(this.zeroGClock * 7.13 + this.strainField.dust.length * 3.7);
+    if (spots.length > 0) {
+      const sp = spots[k % spots.length];
+      this.strainField.spawnDust(sp.center.x, sp.center.y, 3, 0, sp.radius);
+    } else {
+      const hw = this.stage.deskWidth * 0.5;
+      const hh = this.stage.deskHeight * 0.5;
+      const fx = ((k * 0.618034) % 1) * 2 - 1;
+      const fy = ((k * 0.414214) % 1) * 2 - 1;
+      this.strainField.spawnDust(fx * hw * 0.85, fy * hh * 0.85, 2, 0, 2.5);
+    }
+  }
+
+  /**
+   * 無重力ターンの終了時：漂流を止めてその場に浮かせたまま次の手番へ渡す
+   */
+  public freezeDrift(): void {
+    for (const r of this.rulers) {
+      if (r.isFallen) continue;
+      r.body.velocity.set(0, 0, 0);
+      r.body.angularVelocity.set(0, 0, 0);
+    }
+    this.resetSettlementTrackers();
+  }
+
+  /**
+   * 無重力中の拘束：ホバー高さへのばね・水平方向の滑空減衰・机4辺の反発力場（バリア）
+   */
+  private applyZeroGravityConstraints(subDt: number, events: PhysicsStepEvents): void {
+    const hw = this.stage.deskWidth * 0.5 - ZERO_G_BARRIER_MARGIN;
+    const hh = this.stage.deskHeight * 0.5 - ZERO_G_BARRIER_MARGIN;
+    const glideDecay = Math.exp(-0.55 * subDt);
+    for (const r of this.rulers) {
+      if (r.isFallen) continue;
+      const b = r.body;
+      const outsideDesk =
+        Math.abs(b.position.x) > this.stage.deskWidth * 0.5 + 0.35 || Math.abs(b.position.y) > this.stage.deskHeight * 0.5 + 0.35;
+      if (outsideDesk) {
+        // 机の外へ漂い出た物体は空間の支えを失い、床へ落ちていく
+        b.velocity.z -= 98.0 * subDt;
+        continue;
+      }
+      const halfZ = Math.max(0.15, r.spec.thickness * 0.65);
+      const hoverZ = halfZ + (r.isKing ? 0.9 : 1.4);
+      // 臨界減衰ばねで所定の浮遊高さに保つ（揺らぎは描画側で表現し、物理は静止判定可能に保つ）
+      b.velocity.z += ((hoverZ - b.position.z) * 40 - b.velocity.z * 12) * subDt;
+      b.velocity.x *= glideDecay;
+      b.velocity.y *= glideDecay;
+      b.angularVelocity.x *= 0.96;
+      b.angularVelocity.y *= 0.96;
+
+      if (!this.zeroGBarrier) continue;
+      let bounced = 0;
+      if (b.position.x > hw && b.velocity.x > 0) {
+        bounced = Math.abs(b.velocity.x);
+        b.velocity.x = -b.velocity.x * 0.88;
+        b.position.x = hw;
+      } else if (b.position.x < -hw && b.velocity.x < 0) {
+        bounced = Math.abs(b.velocity.x);
+        b.velocity.x = -b.velocity.x * 0.88;
+        b.position.x = -hw;
+      }
+      if (b.position.y > hh && b.velocity.y > 0) {
+        bounced = Math.max(bounced, Math.abs(b.velocity.y));
+        b.velocity.y = -b.velocity.y * 0.88;
+        b.position.y = hh;
+      } else if (b.position.y < -hh && b.velocity.y < 0) {
+        bounced = Math.max(bounced, Math.abs(b.velocity.y));
+        b.velocity.y = -b.velocity.y * 0.88;
+        b.position.y = -hh;
+      }
+      if (bounced > 6) {
+        this.impulsedThisFrame.add(r.id);
+        events.barrierBounces.push({
+          position: { x: b.position.x, y: b.position.y, z: b.position.z },
+          intensity: Math.min(1, bounced / 80)
+        });
+      }
+    }
   }
 
   /**
@@ -551,6 +794,7 @@ export class PhysicsWorld {
   }
 
   public areAllBodiesSettled(): boolean {
+    if (this.strainField.hasActivePulses()) return false;
     return this.lowVelocityFrames >= 10;
   }
 }

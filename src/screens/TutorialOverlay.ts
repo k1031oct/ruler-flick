@@ -6,7 +6,7 @@ import type { FloatingCalloutItem, GameBattleUiState } from '../viewmodel/GameBa
 export type RegisterHitFn = (x: number, y: number, w: number, h: number, action: UiActionPayload | 'BLOCKED') => void;
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
+  const rad = Math.max(0, Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5));
   ctx.beginPath();
   ctx.moveTo(x + rad, y);
   ctx.arcTo(x + w, y, x + w, y + h, rad);
@@ -205,7 +205,7 @@ export class TutorialOverlay {
     h: number,
     clock: number
   ): void {
-    const t = (clock % 4.2) / 4.2; // 0..1
+    const t = (((clock % 4.2) + 4.2) % 4.2) / 4.2; // 0..1（負の clock でも 0..1 に正規化）
 
     ctx.save();
     ctx.fillStyle = SERIES_COLORS.bgPrimary;
@@ -356,24 +356,17 @@ export class TutorialOverlay {
         ctx.arc(anchorX, anchorY, 8 + bend * 6, 0, Math.PI * 2);
         ctx.stroke();
 
-        // 引き点線
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(anchorX, anchorY);
-        ctx.lineTo(capX, capY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // 前方発射予測ベクトル矢印
-        const arrowLen = 22 + bend * 88;
-        ctx.lineWidth = 3.5;
-        ctx.beginPath();
-        ctx.moveTo(anchorX, anchorY);
-        ctx.lineTo(anchorX + 12, anchorY - arrowLen);
-        ctx.lineTo(anchorX + 4, anchorY - arrowLen + 11);
-        ctx.moveTo(anchorX + 12, anchorY - arrowLen);
-        ctx.lineTo(anchorX + 19, anchorY - arrowLen + 12);
-        ctx.stroke();
+        // 【V3.0】方向矢印・引き点線は廃止。強さは広がる波紋の数と大きさだけで表現
+        const rippleN = 1 + Math.round(bend * 3);
+        for (let k = 0; k < rippleN; k++) {
+          const ph = (((clock * (1.4 + bend * 1.6)) + k / rippleN) % 1 + 1) % 1;
+          ctx.globalAlpha = (1 - ph) * 0.85;
+          ctx.lineWidth = 1.5 + bend * 2;
+          ctx.beginPath();
+          ctx.arc(anchorX, anchorY, 10 + ph * (14 + bend * 40), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
       }
 
       // 縁越え瞬間のスタースパーク (0.54 .. 0.62)

@@ -72,12 +72,33 @@ export class GifExporter {
   }
 
   /**
+   * ベストショットのリングバッファにフレームが記録済みかどうか
+   */
+  public hasFrames(): boolean {
+    return this.frameRing.length > 0;
+  }
+
+  /**
+   * ベストショットを GIF89a バイト列として取得する（Web Share API でのファイル直接添付用）
+   */
+  public encodeBestShotBytes(): Uint8Array | null {
+    if (this.frameRing.length === 0) return null;
+    return this.encodeAnimatedGif89a(this.captureW, this.captureH, this.frameRing, 10);
+  }
+
+  /**
    * 記録済みのベストショットリングバッファをアニメーション GIF としてダウンロード保存する
    */
   public exportBestShotGif(filename = 'ruler-flick-highlight.gif'): boolean {
-    if (this.frameRing.length === 0) return false;
-    const bytes = this.encodeAnimatedGif89a(this.captureW, this.captureH, this.frameRing, 10);
+    const bytes = this.encodeBestShotBytes();
+    if (!bytes) return false;
+    return this.downloadGifBytes(bytes, filename);
+  }
 
+  /**
+   * エンコード済み GIF バイト列をファイルとしてダウンロード保存する
+   */
+  public downloadGifBytes(bytes: Uint8Array, filename: string): boolean {
     if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof Blob !== 'undefined') {
       const blob = new Blob([bytes as unknown as BlobPart], { type: 'image/gif' });
       const url = URL.createObjectURL(blob);

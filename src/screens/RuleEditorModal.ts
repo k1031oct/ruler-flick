@@ -89,7 +89,17 @@ export class RuleEditorModal {
       { label: `勝利条件: ${cfg.roundsToWin}本先取`, on: true, action: { type: 'CYCLE_RULE_ROUNDS' } },
       { label: `制限時間: ${cfg.turnTimeLimitSec === 0 ? 'なし' : `${cfg.turnTimeLimitSec}秒`}`, on: cfg.turnTimeLimitSec > 0, action: { type: 'CYCLE_RULE_TIMER' } },
       { label: `落下判定: ${cfg.fallCriterion === 'COM' ? '重心落下' : '一部接触アウト'}`, on: true, action: { type: 'TOGGLE_RULE_FALL' } },
-      { label: `PT移動倍率: ${cfg.pointMultiplier.toFixed(1)}x`, on: true, action: { type: 'CYCLE_RULE_MULT' } }
+      { label: `PT移動倍率: ${cfg.pointMultiplier.toFixed(1)}x`, on: true, action: { type: 'CYCLE_RULE_MULT' } },
+      {
+        label: `無重力タイム: ${cfg.zeroGMode === 'ALWAYS' ? '常時無重力' : cfg.zeroGMode === 'EVENT' ? 'ときどき' : 'OFF'}`,
+        on: cfg.zeroGMode !== 'OFF',
+        action: { type: 'CYCLE_RULE_ZERO_G' }
+      },
+      {
+        label: `👑 王様護衛: ${cfg.matchRule === 'KINGS_GUARD' ? 'ON' : 'OFF'}`,
+        on: cfg.matchRule === 'KINGS_GUARD',
+        action: { type: 'TOGGLE_RULE_KINGS_GUARD' }
+      }
     ];
 
     toggles.forEach((tg, i) => {

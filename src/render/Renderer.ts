@@ -15,6 +15,18 @@ import type {
   RulerRenderState
 } from '../viewmodel/GameBattleUiState';
 import { ResearchOverlay } from './ResearchOverlay';
+import {
+  drawDustMotes,
+  drawGravityShockwave,
+  drawKingCrown,
+  drawKingEraserBody,
+  drawOpponentLookingDown,
+  drawPlayerSleeves,
+  drawSpeechBubble,
+  drawZeroGBarrier,
+  drawZeroGSpaceGrid,
+  type DeskScreenFrame
+} from './V3Layers';
 
 interface WindParticle {
   x: number;
@@ -51,6 +63,8 @@ export class Renderer implements ViewportCoordinateMapper {
 
   private readonly windParticles: WindParticle[] = [];
   private animClock = 0;
+  /** 【V3.0】無重力中の浮遊ボブ描画用 */
+  private zeroGFloating = false;
 
   private uiHitRegions: UiHitRegion[] = [];
   private hasActiveModal = false;
@@ -158,7 +172,11 @@ export class Renderer implements ViewportCoordinateMapper {
    * ルート描画エントリ
    */
   public render(state: GameBattleUiState, dt: number): void {
-    this.animClock += dt;
+    // V3.0: 初回 rAF のタイムスタンプが performance.now() より過去になると dt が負になり、
+    // animClock が負→図解プログレスバー幅が負→arcTo 負半径 IndexSizeError で描画ループが停止していた
+    const safeDt = Number.isFinite(dt) ? Math.min(0.1, Math.max(0, dt)) : 0;
+    this.animClock += safeDt;
+    this.homeScreen.tick(safeDt);
     this.uiHitRegions = [];
     this.hasActiveModal = state.activeModal !== 'NONE' && state.activeModal !== 'RESEARCH';
     this.boardRotRad = state.boardRotationRad;
@@ -183,6 +201,10 @@ export class Renderer implements ViewportCoordinateMapper {
 
     // 1. フロア背景
     this.drawRoomFloorBackground(ctx, state.stageConfig);
+    // 1.5 【V3.0】無重力：黒板に浮かぶ宇宙グリッド
+    this.zeroGFloating = state.zeroG.active && state.route === 'BATTLE';
+    drawZeroGSpaceGrid(ctx, this.viewportW, this.viewportH, state.zeroG, this.animClock);
+    const deskFrame = this.computeDeskScreenFrame(state.stageConfig);
 
     // 2. 机外落下中の定規
     for (const ruler of projectedRulers) {
@@ -212,14 +234,64 @@ export class Renderer implements ViewportCoordinateMapper {
     }
     ctx.restore();
 
+    // 4.5 【V3.0】外周バリア（窓サッシ反射壁）／ソロ対戦相手の見下ろし映り込み
+    drawZeroGBarrier(ctx, deskFrame, state.zeroG, this.animClock, 2.2);
+    const showPeople = state.route === 'BATTLE' && !state.isVersusMode && !state.isBattleRoyale && state.opponentNpc !== null;
+    let opponentHead: { headCenter: Vec2; headRadius: number } | null = null;
+    if (showPeople && state.opponentNpc) {
+      opponentHead = drawOpponentLookingDown(
+        ctx,
+        deskFrame,
+        state.opponentNpc.avatar,
+        state.liveSpeech?.mood ?? null,
+        this.animClock,
+        state.turnPhase === 'CPU_THINKING' || state.turnPhase === 'CPU_CHARGING'
+      );
+    }
+
     // 5. エフェクト背面（エアトレイル・負圧リング・コンパス引っ掻き傷・粉煙）
     this.drawEffects(ctx, state, 'under');
+    if (!state.zeroG.active) drawDustMotes(ctx, state.dustMotes, this.worldToScreen, this.pxPerCm);
 
     // 6. Zソート済みの定規＆立体障害物
     this.drawSortedEntitiesOnDesk(ctx, projectedRulers, state.obstacles);
+    if (state.zeroG.active) drawDustMotes(ctx, state.dustMotes, this.worldToScreen, this.pxPerCm);
+
+    // 6.5 【V3.0 王様護衛】王冠（常に画面上向き）＆ 操作中の駒マーカー
+    for (const r of projectedRulers) {
+      if (r.position3D.z < -0.25) continue;
+      if (r.isKing) {
+        drawKingCrown(ctx, this.rulerScreenPos(r), r, this.pxPerCm, this.animClock);
+      } else if (r.isControlled && state.matchRule === 'KINGS_GUARD') {
+        const p = this.rulerScreenPos(r);
+        ctx.save();
+        ctx.strokeStyle = SERIES_COLORS.accentPrimary;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.lineDashOffset = -this.animClock * 20;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r.spec.length * 0.5 * this.pxPerCm + 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
 
     // 7. エフェクト前面（衝突火花・水飛沫・静電気放電稲妻）
     this.drawEffects(ctx, state, 'over');
+    drawGravityShockwave(
+      ctx,
+      deskFrame.center,
+      state.zeroG.shockwaveProgress,
+      Math.max(this.viewportW, this.viewportH) * 0.7
+    );
+
+    // 7.5 【V3.0】手前のプレイヤーの手元・袖 ＆ 対戦相手のライブ発言
+    if (showPeople) {
+      drawPlayerSleeves(ctx, deskFrame, this.animClock, this.viewportH);
+    }
+    if (opponentHead && state.liveSpeech && state.activeModal === 'NONE') {
+      drawSpeechBubble(ctx, opponentHead.headCenter, opponentHead.headRadius, state.liveSpeech, this.viewportW);
+    }
 
     // 8. 同心円パワーサークル・臨界リミットリング・テンションガイド
     if (state.activeModal === 'NONE' && (state.route === 'HOME' || state.route === 'BATTLE')) {
@@ -299,6 +371,34 @@ export class Renderer implements ViewportCoordinateMapper {
     ctx.restore();
   }
 
+  private computeDeskScreenFrame(stage: StageConfig): DeskScreenFrame {
+    const hw = stage.deskWidth * 0.5;
+    const hh = stage.deskHeight * 0.5;
+    return {
+      corners: [
+        this.worldToScreen(-hw, -hh),
+        this.worldToScreen(hw, -hh),
+        this.worldToScreen(hw, hh),
+        this.worldToScreen(-hw, hh)
+      ],
+      pxPerCm: this.pxPerCm,
+      center: this.worldToScreen(0, 0)
+    };
+  }
+
+  private rulerScreenPos(r: RulerRenderState): Vec2 {
+    const scr = this.worldToScreen(r.position3D.x, r.position3D.y);
+    return { x: scr.x, y: scr.y + this.floatBob(r) };
+  }
+
+  /** 無重力中の浮遊ボブ（物理は静止可能に保ち、揺らぎは描画のみで表現） */
+  private floatBob(r: RulerRenderState): number {
+    if (!this.zeroGFloating || r.fallAnimProgress > 0) return 0;
+    let h = 0;
+    for (let i = 0; i < r.id.length; i++) h = (h * 31 + r.id.charCodeAt(i)) % 997;
+    return Math.sin(this.animClock * 1.7 + h) * 3.2 - 2;
+  }
+
   private resolveDisplayedRulers(state: GameBattleUiState): ReadonlyArray<RulerRenderState> {
     if (state.activeModal !== 'RESEARCH' || state.research.frames.length === 0) {
       return state.rulers;
@@ -307,7 +407,7 @@ export class Renderer implements ViewportCoordinateMapper {
     const snap = state.research.frames[idx];
     return state.rulers
       .map((base) => {
-        const rs = snap.rulers.find((x) => x.owner === base.owner);
+        const rs = snap.rulers.find((x) => x.id === base.id);
         if (!rs) return base;
         return {
           ...base,
@@ -819,12 +919,19 @@ export class Renderer implements ViewportCoordinateMapper {
     const shadowDist = 3 + heightAboveDesk * 5.2;
 
     ctx.save();
-    ctx.translate(scr.x, scr.y);
+    ctx.translate(scr.x, scr.y + this.floatBob(ruler));
     ctx.rotate(-rotation3D.yaw - this.boardRotRad + fallAnimProgress * 0.85);
     ctx.scale(
       perspScale * Math.max(0.55, Math.cos(rotation3D.pitch * 0.8)),
       perspScale * Math.max(0.55, Math.cos(rotation3D.roll * 0.8))
     );
+
+    // 【V3.0】王冠つき巨大MONO消しゴム（VIP）
+    if (spec.isKingEraser) {
+      drawKingEraserBody(ctx, ruler, this.pxPerCm, this.animClock, shadowDist);
+      ctx.restore();
+      return;
+    }
 
     // プラスチックコーム（櫛歯の隙間が透ける専用ベクター描画）
     if (spec.shapeKind === 'comb') {
@@ -1199,12 +1306,12 @@ export class Renderer implements ViewportCoordinateMapper {
   }
 
   /**
-   * 【V2.5 刷新】アンカー周囲の「同心円パワーサークル ＆ 発射臨界リミットリング」＋ テンション矢印
+   * 【V3.0 刷新】アンカー周囲の「同心円パワーサークル ＆ 発射臨界リミットリング ＆ 歪み波紋」
+   * 飛ぶ方向を示す矢印は廃止し、プレイヤーが定規の重心とつまんだ位置から軌道を目測する体験にする
    */
   private drawTensionGuide(ctx: CanvasRenderingContext2D, cursor: PencilCursorRenderState): void {
     if (!cursor.isPressed || !cursor.activeAnchorWorld || !cursor.launchDirWorld) return;
     const anchorScr = this.worldToScreen(cursor.activeAnchorWorld.x, cursor.activeAnchorWorld.y);
-    const capScr = this.worldToScreen(cursor.worldPos.x, cursor.worldPos.y);
 
     const maxCapScale = cursor.capSpec.maxChargeScale || 1.0;
     const normPower = Math.min(1, cursor.chargeRatio / maxCapScale);
@@ -1245,32 +1352,24 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.stroke();
     }
 
-    // 3. アンカー支点からキャップへの引きゴム破線
-    ctx.strokeStyle = mainColor;
-    ctx.lineWidth = 2.2;
-    ctx.setLineDash([5, 4]);
-    ctx.beginPath();
-    ctx.moveTo(anchorScr.x, anchorScr.y);
-    ctx.lineTo(capScr.x, capScr.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // 3. 【V3.0】方向矢印・引きゴム線は廃止。つまんだ点から広がる波紋（蓄積歪みエネルギー）だけで強さを伝える
+    const rippleCount = 1 + Math.round(normPower * 3);
+    const ripplePeriod = 0.9 - normPower * 0.45; // 強いほど速く脈動
+    for (let k = 0; k < rippleCount; k++) {
+      const phase = ((this.animClock / ripplePeriod + k / rippleCount) % 1 + 1) % 1;
+      const rr = currentPowerRad * (0.35 + phase * 0.9);
+      ctx.strokeStyle = `hsla(${hue}, 96%, 66%, ${(1 - phase) * (0.35 + normPower * 0.5)})`;
+      ctx.lineWidth = 1 + normPower * 2.2;
+      ctx.beginPath();
+      ctx.arc(anchorScr.x, anchorScr.y, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
-    // 4. 発射方向予測ベクトル矢印
-    const guideScale = cursor.isCpuVirtualCap ? 1.0 : cursor.pencilSpec.aimGuideScale;
-    const vecLenCm = (4.2 + cursor.chargeRatio * 14.5) * guideScale;
-    const endWorldX = cursor.activeAnchorWorld.x + cursor.launchDirWorld.x * vecLenCm;
-    const endWorldY = cursor.activeAnchorWorld.y + cursor.launchDirWorld.y * vecLenCm;
-    const endScr = this.worldToScreen(endWorldX, endWorldY);
-
-    const ang = Math.atan2(endScr.y - anchorScr.y, endScr.x - anchorScr.x);
-    ctx.lineWidth = 3.2;
+    // 4. つまみ点（鉛筆キャップ先端）の芯
+    ctx.fillStyle = mainColor;
     ctx.beginPath();
-    ctx.moveTo(anchorScr.x, anchorScr.y);
-    ctx.lineTo(endScr.x, endScr.y);
-    ctx.lineTo(endScr.x - Math.cos(ang - 0.45) * 11, endScr.y - Math.sin(ang - 0.45) * 11);
-    ctx.moveTo(endScr.x, endScr.y);
-    ctx.lineTo(endScr.x - Math.cos(ang + 0.45) * 11, endScr.y - Math.sin(ang + 0.45) * 11);
-    ctx.stroke();
+    ctx.arc(anchorScr.x, anchorScr.y, 3 + normPower * 3, 0, Math.PI * 2);
+    ctx.fill();
 
     ctx.restore();
   }
@@ -1615,6 +1714,8 @@ export class Renderer implements ViewportCoordinateMapper {
       showInfoToggle: true,
       isInfoActive: state.showAllCallouts,
       isWebDemo: state.isWebTrial,
+      statusPictogram: state.zeroG.active ? 'ZERO_G' : null,
+      clock: this.animClock,
       registerHit: this.registerUiRegion
     });
 
@@ -1771,7 +1872,7 @@ export class Renderer implements ViewportCoordinateMapper {
     h: number,
     r: number
   ): void {
-    const rad = Math.min(r, w * 0.5, h * 0.5);
+    const rad = Math.max(0, Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5));
     ctx.beginPath();
     ctx.moveTo(x + rad, y);
     ctx.arcTo(x + w, y, x + w, y + h, rad);

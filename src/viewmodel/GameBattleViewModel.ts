@@ -1,6 +1,7 @@
 import { AIController, type AIShotPlan } from '../core/AIController';
 import { DailyChallengeEngine } from '../core/DailyChallengeEngine';
-import { FIXED_DT, extractEulerAndFlip, PhysicsWorld, type Owner } from '../core/PhysicsWorld';
+import { FIXED_DT, extractEulerAndFlip, PhysicsWorld, type Owner, type RulerBodyEntity } from '../core/PhysicsWorld';
+import { pickLiveReaction, type LiveReactionEvent } from '../data/LiveReactionLines';
 import { freshSeed, mixSeed, PRNG } from '../core/PRNG';
 import { ReplayEngine, type ReplayPayload, type TurnShotRecord } from '../core/ReplayEngine';
 import { SoundEngine } from '../core/SoundEngine';
@@ -16,6 +17,7 @@ import {
 } from '../data/EditionConfig';
 import {
   OWNER_ACCENT,
+  resolveKingEraserVisual,
   type Loadout,
   type RulerSpec,
   type StationeryCategory,
@@ -39,6 +41,8 @@ import type {
   ActiveModal,
   FloatingCalloutItem,
   GameBattleUiState,
+  LiveSpeechState,
+  ModeWizardState,
   ObstacleRenderState,
   RulerRenderState,
   ScreenRoute,
@@ -145,6 +149,24 @@ export class GameBattleViewModel {
   private shareCopiedFlashSec = 0;
   private gifExporting = false;
 
+  // ---- V3.0 ZERO-G & KING'S GUARD ----
+  /** 現在操作中の駒ID（王様護衛では定規 or 王様消しゴムを選べる） */
+  private controlledPieceId: string | null = null;
+  private zeroGActive = false;
+  private zeroGTurnsLeft = 0;
+  private zeroGTransitionSec = 99;
+  private shockwaveSec = -1;
+  private turnsSinceZeroG = 0;
+  private impactEnergyAccum = 0;
+  /** 重力復帰ショック後の着地・場外落下を見届けてから手番を進めるためのフラグ */
+  private settlingAfterGravityShock = false;
+  private kingWarnCooldown = 0;
+  private kingPinchSpokenTurn = -1;
+  private liveSpeech: { speaker: 'OPPONENT' | 'PLAYER'; text: string; ageSec: number; mood: LiveSpeechState['mood'] } | null = null;
+  private speechFallenIds = new Set<string>();
+  private modeWizard: ModeWizardState = { open: false, step: 0, players: null };
+  private miniGuideDismissed = false;
+
   public constructor(
     private readonly stageRepo: StageEnvironmentRepository,
     private readonly rulerRepo: RulerSpecRepository,
@@ -222,6 +244,9 @@ export class GameBattleViewModel {
     this.fallProgressMap.clear();
     this.notifiedFallenIds.clear();
     this.soundEngine.updateSlide(0, 0);
+    this.controlledPieceId = null;
+    this.resetZeroGState();
+    this.liveSpeech = null;
   }
 
   /**
@@ -394,6 +419,15 @@ export class GameBattleViewModel {
       );
     }
 
+    // 【V3.0 王様護衛】双方の陣地中央に王冠つき巨大MONO消しゴム（VIP）を配置
+    if (!this.isBattleRoyale && this.activeRules.matchRule === 'KINGS_GUARD') {
+      const hh = effectiveStage.deskHeight * 0.5;
+      const kx1 = Math.max(-12, Math.min(12, -effectiveStage.playerStart.position.x * 1.5));
+      const kx2 = Math.max(-12, Math.min(12, -effectiveStage.cpuStart.position.x * 1.5));
+      this.physicsWorld.addRuler('king_p1', 'P1', resolveKingEraserVisual('P1'), { x: kx1, y: -hh * 0.4 }, 0);
+      this.physicsWorld.addRuler('king_p2', 'P2', resolveKingEraserVisual('P2'), { x: kx2, y: hh * 0.4 }, Math.PI);
+    }
+
     for (const obs of effectiveStage.obstacles) {
       this.physicsWorld.addObstacle(
         obs.id,
@@ -440,6 +474,16 @@ export class GameBattleViewModel {
     this.activeActor = 'P1';
     this.turnPhase = 'AIM';
     this.versusManager.onTurnStarted('P1');
+    this.controlledPieceId = null;
+    this.resetZeroGState();
+    this.speechFallenIds.clear();
+    this.liveSpeech = null;
+    this.kingPinchSpokenTurn = -1;
+    if (this.activeRules.zeroGMode === 'ALWAYS') {
+      this.enterZeroG();
+      this.zeroGTransitionSec = 99;
+    }
+    this.say('MATCH_START');
     this.recordCurrentResearchFrame();
   }
 
@@ -490,7 +534,7 @@ export class GameBattleViewModel {
 
   public handleKeyUp(key: string): void {
     if (this.route !== 'BATTLE' || this.turnPhase !== 'AIM' || this.activeModal !== 'NONE') return;
-    const activeRuler = this.physicsWorld.rulers.find((r) => r.owner === this.activeActor);
+    const activeRuler = this.resolveControlledPiece(this.activeActor);
     if (!activeRuler) return;
     const shot = this.versusManager.handleKeyUp(key, this.activeActor, activeRuler.spec.length);
     if (shot) {
@@ -903,7 +947,68 @@ export class GameBattleViewModel {
           this.route === 'BATTLE' && this.turnPhase === 'MATCH_RESULT'
             ? `『RULER FLICK』第${this.currentStageNumber}話「${this.stageConfig.title}」で定規バトル！`
             : '放課後の机上物理バトル『RULER FLICK』[SERIES 01/06]';
-        this.shareKit.shareToX(lead);
+        const xRes = this.shareKit.shareToX(lead);
+        if (xRes.gifAttached === 'DOWNLOADED') {
+          this.showToast('GIF SAVED! → X投稿画面へドラッグで添付');
+        }
+        break;
+      }
+
+      // ---- V3.0 ルール拡張 ----
+      case 'CYCLE_RULE_ZERO_G': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget).zeroGMode;
+        const next = cur === 'OFF' ? 'EVENT' : cur === 'EVENT' ? 'ALWAYS' : 'OFF';
+        this.ruleRepo.updateRules(this.ruleEditTarget, { zeroGMode: next });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'TOGGLE_RULE_KINGS_GUARD': {
+        const cur = this.ruleRepo.getRulesForMode(this.ruleEditTarget).matchRule;
+        this.ruleRepo.updateRules(this.ruleEditTarget, { matchRule: cur === 'KINGS_GUARD' ? 'STANDARD' : 'KINGS_GUARD' });
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      // ---- V3.0 ホーム画面ウィザード（ステップ式モード選択） ----
+      case 'OPEN_MODE_WIZARD': {
+        this.soundEngine.playUiClick();
+        this.miniGuideDismissed = true;
+        this.modeWizard = { open: true, step: 0, players: null };
+        break;
+      }
+
+      case 'WIZARD_PICK_PLAYERS': {
+        this.soundEngine.playUiClick();
+        this.modeWizard = { open: true, step: 1, players: action.players };
+        break;
+      }
+
+      case 'WIZARD_BACK': {
+        this.soundEngine.playUiClick();
+        this.modeWizard =
+          this.modeWizard.step === 1 ? { open: true, step: 0, players: null } : { open: false, step: 0, players: null };
+        break;
+      }
+
+      case 'WIZARD_PICK_RULE': {
+        const target: 'SOLO' | 'VERSUS' = this.modeWizard.players === 'VERSUS' ? 'VERSUS' : 'SOLO';
+        if (action.rule === 'KINGS_GUARD') {
+          this.ruleRepo.updateRules(target, { matchRule: 'KINGS_GUARD', zeroGMode: 'EVENT' });
+        } else if (action.rule === 'CHAOS') {
+          this.ruleRepo.updateRules(target, { matchRule: 'STANDARD', zeroGMode: 'ALWAYS' });
+        } else {
+          this.ruleRepo.updateRules(target, { matchRule: 'STANDARD', zeroGMode: 'EVENT' });
+        }
+        this.soundEngine.playPurchase();
+        this.modeWizard = { open: false, step: 0, players: null };
+        this.route = target === 'VERSUS' ? 'VERSUS_LOBBY' : 'SOLO_SELECT';
+        break;
+      }
+
+      case 'DISMISS_MINI_GUIDE': {
+        this.miniGuideDismissed = true;
+        this.soundEngine.playUiClick();
         break;
       }
 
@@ -982,7 +1087,7 @@ export class GameBattleViewModel {
     }
   }
 
-  public queryInteractiveRuler(): {
+  public queryInteractiveRuler(worldPos?: Vec2): {
     canInteract: boolean;
     spec: RulerSpec;
     position: Vec2;
@@ -999,8 +1104,28 @@ export class GameBattleViewModel {
     }
 
     const targetOwner: Owner = this.route === 'HOME' ? 'P1' : this.activeActor;
-    const ruler = this.physicsWorld.rulers.find((r) => r.owner === targetOwner);
-    if (!ruler) return null;
+    // 【V3.0 王様護衛】押した位置にある自駒（定規 or 王様消しゴム）を操作対象に選ぶ
+    if (worldPos && this.turnPhase !== 'CHARGING') {
+      const own = this.physicsWorld.rulers.filter((r) => r.owner === targetOwner && !r.isFallen);
+      let picked: RulerBodyEntity | null = null;
+      let bestD = Infinity;
+      for (const r of own) {
+        const { yaw: py } = extractEulerAndFlip(r.body.quaternion);
+        const dx = worldPos.x - r.body.position.x;
+        const dy = worldPos.y - r.body.position.y;
+        const lx = dx * Math.cos(-py) - dy * Math.sin(-py);
+        const ly = dx * Math.sin(-py) + dy * Math.cos(-py);
+        const inside = isPointInConvexPolygon(lx, ly, r.spec.localPolygon);
+        const d = inside ? -1 : Math.hypot(dx, dy);
+        if (d < bestD) {
+          bestD = d;
+          picked = r;
+        }
+      }
+      if (picked) this.controlledPieceId = picked.id;
+    }
+    const ruler = this.resolveControlledPiece(targetOwner);
+    if (!ruler || ruler.isFallen) return null;
 
     const { yaw } = extractEulerAndFlip(ruler.body.quaternion);
     const capSpec = this.rulerRepo.getCapSpec(this.progressRepo.getActiveLoadout().capId);
@@ -1067,10 +1192,128 @@ export class GameBattleViewModel {
     const startIdx = Math.max(0, order.indexOf(afterActor));
     for (let step = 1; step <= order.length; step++) {
       const cand = order[(startIdx + step) % order.length];
-      const r = this.physicsWorld.rulers.find((x) => x.owner === cand);
-      if (r && !r.isFallen) return cand;
+      if (this.physicsWorld.rulers.some((x) => x.owner === cand && !x.isFallen)) return cand;
     }
     return 'P1';
+  }
+
+  // =========================================================================
+  // 【V3.0】王様護衛（KING'S GUARD）・駒選択・無重力タイム・ライブ発言
+  // =========================================================================
+
+  private isKingsGuard(): boolean {
+    return this.route === 'BATTLE' && !this.isBattleRoyale && this.activeRules?.matchRule === 'KINGS_GUARD';
+  }
+
+  private findPiece(owner: Owner, kind: 'RULER' | 'KING'): RulerBodyEntity | null {
+    return this.physicsWorld.rulers.find((r) => r.owner === owner && r.isKing === (kind === 'KING')) ?? null;
+  }
+
+  /**
+   * 手番の操作対象駒：選択中の駒 → 生きている定規 → 生きている王様の順
+   */
+  private resolveControlledPiece(actor: Owner): RulerBodyEntity | null {
+    if (this.controlledPieceId) {
+      const sel = this.physicsWorld.rulers.find((r) => r.id === this.controlledPieceId);
+      if (sel && sel.owner === actor && !sel.isFallen) return sel;
+    }
+    const ruler = this.findPiece(actor, 'RULER');
+    if (ruler && !ruler.isFallen) return ruler;
+    const king = this.findPiece(actor, 'KING');
+    if (king && !king.isFallen) return king;
+    return ruler ?? null;
+  }
+
+  /** その陣営が敗北条件を満たしたか（通常: 定規落下 / 王様護衛: 王様落下） */
+  private isOwnerDefeated(owner: Owner): boolean {
+    if (this.isKingsGuard()) {
+      return Boolean(this.findPiece(owner, 'KING')?.isFallen);
+    }
+    return Boolean(this.findPiece(owner, 'RULER')?.isFallen);
+  }
+
+  private kingDangerOf(r: RulerBodyEntity): number {
+    if (!r.isKing || r.isFallen) return 0;
+    const hw = this.stageConfig.deskWidth * 0.5;
+    const hh = this.stageConfig.deskHeight * 0.5;
+    const gap = Math.min(hw - Math.abs(r.body.position.x), hh - Math.abs(r.body.position.y)) - r.spec.length * 0.35;
+    return Math.max(0, Math.min(1, 1 - gap / 6.0));
+  }
+
+  private say(event: LiveReactionEvent): void {
+    if (this.isVersusMode || this.isReplayPlayback || !this.opponentNpc || this.route !== 'BATTLE') return;
+    if (this.liveSpeech && this.liveSpeech.ageSec < 1.2 && event !== 'OPP_FELL' && event !== 'PLAYER_FELL') return;
+    const r = pickLiveReaction(this.opponentNpc.persona, event, this.turnCounter * 7 + this.matchSeed);
+    this.liveSpeech = { speaker: 'OPPONENT', text: r.text, ageSec: 0, mood: r.mood };
+  }
+
+  private enterZeroG(): void {
+    this.zeroGActive = true;
+    this.zeroGTurnsLeft = 2;
+    this.zeroGTransitionSec = 0;
+    this.turnsSinceZeroG = 0;
+    this.impactEnergyAccum = 0;
+    this.physicsWorld.enterZeroGravity(this.activeRules.zeroGMode !== 'ALWAYS');
+    this.soundEngine.startZeroGAmbient();
+    this.say('ZERO_G');
+  }
+
+  private triggerGravityReturn(): void {
+    this.zeroGActive = false;
+    this.zeroGTurnsLeft = 0;
+    this.zeroGTransitionSec = 0;
+    this.shockwaveSec = 0;
+    this.physicsWorld.exitZeroGravity();
+    this.soundEngine.stopZeroGAmbient();
+    this.soundEngine.playGravityReturnBoom();
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.9);
+    this.hitStopRemainingMs = 60;
+    this.settlingAfterGravityShock = true;
+    this.simElapsedSec = 0;
+    this.say('GRAVITY_BACK');
+  }
+
+  private resetZeroGState(): void {
+    if (this.zeroGActive) this.soundEngine.stopZeroGAmbient();
+    this.zeroGActive = false;
+    this.zeroGTurnsLeft = 0;
+    this.zeroGTransitionSec = 99;
+    this.shockwaveSec = -1;
+    this.turnsSinceZeroG = 0;
+    this.impactEnergyAccum = 0;
+    this.settlingAfterGravityShock = false;
+  }
+
+  /**
+   * 1ターンのシミュレーション静止時に呼ぶ。手番を進めてよければ true。
+   * 無重力の発動・継続・重力復帰（ショックの着地待ち）を決定論的に管理する。
+   */
+  private advanceZeroGScheduleOnSettle(): boolean {
+    if (this.settlingAfterGravityShock) {
+      this.settlingAfterGravityShock = false;
+      return true;
+    }
+    const mode = this.activeRules.zeroGMode;
+    if (this.zeroGActive) {
+      if (mode === 'ALWAYS') {
+        this.physicsWorld.freezeDrift();
+        return true;
+      }
+      this.zeroGTurnsLeft--;
+      if (this.zeroGTurnsLeft <= 0) {
+        this.triggerGravityReturn();
+        return false; // 叩きつけ・場外落下を見届ける
+      }
+      this.physicsWorld.freezeDrift();
+      return true;
+    }
+    if (mode === 'EVENT') {
+      this.turnsSinceZeroG++;
+      if (this.turnsSinceZeroG >= 3 || this.impactEnergyAccum >= 3.2) {
+        this.enterZeroG();
+      }
+    }
+    return true;
   }
 
   private executeActorShot(
@@ -1078,7 +1321,8 @@ export class GameBattleViewModel {
     anchorLocal: Vec2,
     launchDirWorld: Vec2,
     chargePower: number,
-    broadcastIfP2P: boolean
+    broadcastIfP2P: boolean,
+    pieceId?: string
   ): void {
     const loadout = this.getLoadoutForOwner(actor);
     const pencil = this.rulerRepo.getPencilSpec(loadout.pencilId);
@@ -1109,7 +1353,10 @@ export class GameBattleViewModel {
       }
     }
 
-    const rulerId = `ruler_${actor.toLowerCase()}`;
+    const piece = pieceId
+      ? this.physicsWorld.rulers.find((r) => r.id === pieceId && !r.isFallen)
+      : this.resolveControlledPiece(actor);
+    const rulerId = piece?.id ?? `ruler_${actor.toLowerCase()}`;
     const targetRuler = this.physicsWorld.rulers.find((r) => r.id === rulerId);
 
     if (cap.leavesNeedleScratch && targetRuler) {
@@ -1125,11 +1372,21 @@ export class GameBattleViewModel {
       hopZScale: cap.hopZScale + (pencil.scoopHopBonus ?? 0)
     });
 
-    this.soundEngine.playFlick(Math.min(1, chargePower * homerunMul));
+    if (targetRuler?.isKing) {
+      this.soundEngine.playRubberThud(Math.min(1, chargePower * homerunMul));
+    } else {
+      this.soundEngine.playFlick(Math.min(1, chargePower * homerunMul));
+    }
+    if (actor === 'P1' && chargePower * homerunMul > 0.92 && this.route === 'BATTLE') {
+      this.say('SUPER_SHOT');
+    }
     this.shakeIntensity = Math.max(this.shakeIntensity, chargePower * homerunMul * 0.25);
 
     if (this.route === 'BATTLE' && !this.isReplayPlayback) {
-      const shotRec: TurnShotRecord = { actor, anchorLocal, launchDirWorld, chargePower };
+      const isDefaultPiece = rulerId === `ruler_${actor.toLowerCase()}`;
+      const shotRec: TurnShotRecord = isDefaultPiece
+        ? { actor, anchorLocal, launchDirWorld, chargePower }
+        : { actor, anchorLocal, launchDirWorld, chargePower, pieceId: rulerId };
       this.replayEngine.recordShot(shotRec);
       if (broadcastIfP2P && this.isVersusMode && this.versusManager.subMode === 'P2P_ONLINE') {
         this.p2pConnector.send({ type: 'TURN_SHOT', shot: shotRec });
@@ -1141,6 +1398,7 @@ export class GameBattleViewModel {
     this.turnPhase = 'SIMULATING';
     this.simElapsedSec = 0;
     this.turnCounter++;
+    this.controlledPieceId = null;
   }
 
   // =========================================================================
@@ -1153,6 +1411,16 @@ export class GameBattleViewModel {
     this.shakeIntensity *= Math.exp(-10.0 * dt);
     this.lastPointDelta.ageSec += dt;
     this.shareCopiedFlashSec = Math.max(0, this.shareCopiedFlashSec - dt);
+    this.zeroGTransitionSec += dt;
+    if (this.shockwaveSec >= 0) {
+      this.shockwaveSec += dt;
+      if (this.shockwaveSec > 0.9) this.shockwaveSec = -1;
+    }
+    if (this.liveSpeech) {
+      this.liveSpeech.ageSec += dt;
+      if (this.liveSpeech.ageSec > 3.0) this.liveSpeech = null;
+    }
+    this.kingWarnCooldown = Math.max(0, this.kingWarnCooldown - dt);
     if (this.statusToast) {
       this.statusToast.ageSec += dt;
       if (this.statusToast.ageSec > 2.5) this.statusToast = null;
@@ -1231,7 +1499,30 @@ export class GameBattleViewModel {
       if (this.replayWaitTimer <= 0 && this.replayShotQueue.length > 0) {
         const nextShot = this.replayShotQueue.shift()!;
         this.activeActor = nextShot.actor;
-        this.executeActorShot(nextShot.actor, nextShot.anchorLocal, nextShot.launchDirWorld, nextShot.chargePower, false);
+        this.executeActorShot(
+          nextShot.actor,
+          nextShot.anchorLocal,
+          nextShot.launchDirWorld,
+          nextShot.chargePower,
+          false,
+          nextShot.pieceId
+        );
+      }
+    }
+
+    // 【V3.0 王様護衛】王様が危険ラインに近づくと王冠が赤く点滅し、警告ビープが鳴る
+    if (this.isKingsGuard() && this.turnPhase !== 'MATCH_RESULT' && this.turnPhase !== 'SETUP_DRAFT') {
+      for (const k of this.physicsWorld.rulers) {
+        if (!k.isKing || k.isFallen) continue;
+        const danger = this.kingDangerOf(k);
+        if (danger > 0.55 && this.kingWarnCooldown <= 0) {
+          this.kingWarnCooldown = 0.65 - danger * 0.3;
+          this.soundEngine.audioKit.playLimitGaugeWarning(0.8 + danger * 0.2);
+        }
+        if (danger > 0.7 && k.owner === 'P2' && this.kingPinchSpokenTurn !== this.turnCounter) {
+          this.kingPinchSpokenTurn = this.turnCounter;
+          this.say('KING_PINCH');
+        }
       }
     }
 
@@ -1251,8 +1542,32 @@ export class GameBattleViewModel {
         if (this.isReplayPlayback) break;
         this.phaseTimerSec += dt;
         if (this.phaseTimerSec >= 0.32) {
-          const cpu = this.physicsWorld.rulers.find((r) => r.owner === this.activeActor && !r.isFallen);
-          const rivals = this.physicsWorld.rulers.filter((r) => r.owner !== this.activeActor && !r.isFallen);
+          const shotRngKg = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 211));
+          if (this.isKingsGuard()) {
+            const rivalOwner: Owner = this.activeActor === 'P1' ? 'P2' : 'P1';
+            const kgPlan = this.aiController.computeKingsGuardShot(
+              { ruler: this.findPiece(this.activeActor, 'RULER'), king: this.findPiece(this.activeActor, 'KING') },
+              { ruler: this.findPiece(rivalOwner, 'RULER'), king: this.findPiece(rivalOwner, 'KING') },
+              this.physicsWorld.obstacles,
+              this.packetGrid,
+              this.stageConfig,
+              this.opponentNpc?.persona ?? 'balanced',
+              shotRngKg
+            );
+            if (kgPlan) {
+              this.cpuShotPlan = kgPlan;
+              this.controlledPieceId = kgPlan.pieceId ?? null;
+              this.chargeAnchorLocal = kgPlan.anchorLocal;
+              this.chargeLaunchDirWorld = kgPlan.launchDirWorld;
+              this.chargeBendRatio = 0;
+              this.soundEngine.playPress();
+              this.turnPhase = 'CPU_CHARGING';
+              this.phaseTimerSec = 0;
+              break;
+            }
+          }
+          const cpu = this.physicsWorld.rulers.find((r) => r.owner === this.activeActor && !r.isFallen && !r.isKing);
+          const rivals = this.physicsWorld.rulers.filter((r) => r.owner !== this.activeActor && !r.isFallen && !r.isKing);
           if (!cpu || rivals.length === 0) {
             this.activeActor = this.findNextAliveActor(this.activeActor);
             this.turnPhase = this.activeActor === 'P1' ? 'AIM' : 'CPU_THINKING';
@@ -1304,7 +1619,7 @@ export class GameBattleViewModel {
           this.chargeBendRatio = progress * plan.chargePower;
           this.chargeEdgeProximity = progress;
           if (progress >= 1) {
-            this.executeActorShot(this.activeActor, plan.anchorLocal, plan.launchDirWorld, plan.chargePower, false);
+            this.executeActorShot(this.activeActor, plan.anchorLocal, plan.launchDirWorld, plan.chargePower, false, plan.pieceId);
           }
         }
         break;
@@ -1328,6 +1643,20 @@ export class GameBattleViewModel {
           }
         }
 
+        // 【V3.0】落下・自爆に応じたライブ発言
+        for (const r of this.physicsWorld.rulers) {
+          if (!r.isFallen || this.speechFallenIds.has(r.id)) continue;
+          this.speechFallenIds.add(r.id);
+          if (r.isKing) this.soundEngine.playCrownFanfare();
+          if (r.owner === this.activeActor && r.owner !== 'P1') this.say('OWN_GOAL');
+          else if (r.owner === 'P1') this.say('PLAYER_FELL');
+          else this.say('OPP_FELL');
+          if (this.isKingsGuard() && !r.isKing) {
+            this.soundEngine.playFall();
+            this.shakeIntensity = Math.max(this.shakeIntensity, 0.4);
+          }
+        }
+
         const shouldEndMatch = this.checkBattleShouldEnd();
         if (shouldEndMatch) {
           this.turnPhase = 'ROUND_FALLING';
@@ -1343,6 +1672,20 @@ export class GameBattleViewModel {
         // 【V2.5 重大修正】全ボディ静止（または3.5s安全上限）と同時に追加遅延 0ms で即座に次ターンへ移行！
         if (this.physicsWorld.areAllBodiesSettled() || this.simElapsedSec > 3.5) {
           this.soundEngine.updateSlide(0, 0);
+          // 【V3.0】ギリギリ回避の反応
+          const hwN = this.stageConfig.deskWidth * 0.5;
+          const hhN = this.stageConfig.deskHeight * 0.5;
+          const oppNearEdge = this.physicsWorld.rulers.some(
+            (r) =>
+              r.owner !== 'P1' &&
+              !r.isFallen &&
+              Math.min(hwN - Math.abs(r.body.position.x), hhN - Math.abs(r.body.position.y)) < 2.0
+          );
+          if (oppNearEdge) this.say('NEAR_MISS');
+          // 【V3.0】無重力タイムの発動・継続・重力復帰
+          if (!this.advanceZeroGScheduleOnSettle()) {
+            break;
+          }
           this.activeActor = this.findNextAliveActor(this.activeActor);
           this.versusManager.onTurnStarted(this.activeActor);
           this.replayWaitTimer = 0.35;
@@ -1374,8 +1717,8 @@ export class GameBattleViewModel {
             this.turnPhase = 'MATCH_RESULT';
             this.phaseTimerSec = 0;
           } else {
-            const p2Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen);
-            const p1Fallen = Boolean(this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen);
+            const p2Fallen = this.isOwnerDefeated('P2');
+            const p1Fallen = this.isOwnerDefeated('P1');
             const roundWinner: Owner = p2Fallen && !p1Fallen ? 'P1' : 'P2';
             const res = this.versusManager.recordRoundWinner(roundWinner);
 
@@ -1521,8 +1864,19 @@ export class GameBattleViewModel {
   }
 
   private handlePhysicsStepEvents(events: ReturnType<PhysicsWorld['stepFixed']>): void {
+    for (const bb of events.barrierBounces) {
+      this.soundEngine.playBarrierBounce(bb.intensity);
+      this.spawnEffect('snap_ring', bb.position.x, bb.position.y, 0, 0, 2.5 + bb.intensity * 3, 0.4, 'rgba(76, 201, 240, 0.85)');
+    }
+
     for (const imp of events.impacts) {
-      this.soundEngine.playHit(imp.intensity);
+      // 【V3.0】盤面全体の衝突衝撃エネルギーを蓄積（閾値到達で無重力タイム発動）
+      if (this.route === 'BATTLE' && !this.zeroGActive) this.impactEnergyAccum += imp.intensity;
+      const nearKing = this.physicsWorld.rulers.some(
+        (r) => r.isKing && !r.isFallen && Math.hypot(r.body.position.x - imp.position.x, r.body.position.y - imp.position.y) < 5.5
+      );
+      if (nearKing) this.soundEngine.playRubberThud(imp.intensity);
+      else this.soundEngine.playHit(imp.intensity);
       this.shakeIntensity = Math.max(this.shakeIntensity, imp.intensity * 0.85);
       if (imp.triggerHitStop) this.hitStopRemainingMs = 40;
       for (let i = 0; i < 6; i++) {
@@ -1618,8 +1972,8 @@ export class GameBattleViewModel {
       const aliveCount = this.physicsWorld.rulers.filter((r) => !r.isFallen).length;
       return aliveCount <= 1;
     }
-    if (this.physicsWorld.rulers.find((r) => r.owner === 'P2')?.isFallen) return true;
-    if (this.physicsWorld.rulers.find((r) => r.owner === 'P1')?.isFallen) return true;
+    if (this.isOwnerDefeated('P2')) return true;
+    if (this.isOwnerDefeated('P1')) return true;
     return false;
   }
 
@@ -1878,6 +2232,11 @@ export class GameBattleViewModel {
     const equippedPencil = this.rulerRepo.getPencilSpec(loadout.pencilId);
     const equippedCap = this.rulerRepo.getCapSpec(loadout.capId);
     const playerRank = EconomyCalculator.loadoutRank(loadout);
+    const chargeOwner: Owner = this.route === 'HOME' ? 'P1' : this.activeActor;
+    const controlledId =
+      this.turnPhase === 'AIM' || this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING'
+        ? (this.resolveControlledPiece(chargeOwner)?.id ?? null)
+        : null;
 
     const rulersSnapshot: RulerRenderState[] = this.physicsWorld.rulers
       .map((r) => {
@@ -1886,9 +2245,7 @@ export class GameBattleViewModel {
         let anchorLocal: Vec2 = { x: 0, y: 0 };
         let bendDirLocal: Vec2 = r.bendDirectionLocal;
 
-        const isChargingThis =
-          (this.turnPhase === 'CHARGING' && r.owner === (this.route === 'HOME' ? 'P1' : this.activeActor)) ||
-          (this.turnPhase === 'CPU_CHARGING' && r.owner === this.activeActor);
+        const isChargingThis = (this.turnPhase === 'CHARGING' || this.turnPhase === 'CPU_CHARGING') && r.id === controlledId;
 
         if (isChargingThis) {
           bendRatio = this.chargeBendRatio;
@@ -1919,7 +2276,10 @@ export class GameBattleViewModel {
             powderRatio: r.packetSummary.powderRatio
           },
           speed: Math.hypot(r.body.velocity.x, r.body.velocity.y),
-          fallAnimProgress: this.fallProgressMap.get(r.id) ?? 0
+          fallAnimProgress: this.fallProgressMap.get(r.id) ?? 0,
+          isKing: r.isKing,
+          kingDanger: r.isKing ? this.kingDangerOf(r) : 0,
+          isControlled: r.id === controlledId && this.isKingsGuard()
         };
       })
       .sort((a, b) => a.position3D.z - b.position3D.z);
@@ -1973,7 +2333,7 @@ export class GameBattleViewModel {
       cursorPencilSpec = this.rulerRepo.getPencilSpec(actorLoadout.pencilId);
       cursorCapSpec = this.rulerRepo.getCapSpec(actorLoadout.capId);
 
-      const tr = rulersSnapshot.find((r) => r.owner === targetOwner);
+      const tr = rulersSnapshot.find((r) => r.id === controlledId) ?? rulersSnapshot.find((r) => r.owner === targetOwner);
       if (tr) {
         const c = Math.cos(tr.rotation3D.yaw);
         const s = Math.sin(tr.rotation3D.yaw);
@@ -1994,7 +2354,8 @@ export class GameBattleViewModel {
 
     const ruleState = this.ruleRepo.getState();
     const frames = this.replayEngine.getFrames();
-    const aliveOwners = this.physicsWorld.rulers.filter((r) => !r.isFallen).map((r) => r.owner);
+    const aliveOwners = [...new Set(this.physicsWorld.rulers.filter((r) => !r.isFallen).map((r) => r.owner))];
+    const field = this.physicsWorld.strainField;
 
     return {
       isWebTrial: isWebTrialEdition(),
@@ -2097,7 +2458,26 @@ export class GameBattleViewModel {
         capSpec: cursorCapSpec
       },
       effects: this.effects as ReadonlyArray<VisualEffectItem>,
-      bannerProgress: this.turnPhase === 'MATCH_RESULT' ? Math.min(1, this.phaseTimerSec / 0.35) : 0
+      bannerProgress: this.turnPhase === 'MATCH_RESULT' ? Math.min(1, this.phaseTimerSec / 0.35) : 0,
+
+      matchRule: this.route === 'BATTLE' && this.isKingsGuard() ? 'KINGS_GUARD' : 'STANDARD',
+      zeroG: {
+        active: this.zeroGActive,
+        transitionSec: this.zeroGTransitionSec,
+        shockwaveProgress: this.shockwaveSec >= 0 ? Math.min(1, this.shockwaveSec / 0.9) : -1,
+        turnsLeft: this.zeroGTurnsLeft,
+        barrier: this.zeroGActive && this.activeRules?.zeroGMode !== 'ALWAYS'
+      },
+      dustMotes: field.dust.map((d) => ({
+        x: d.x,
+        y: d.y,
+        z: d.z,
+        lifeRatio: d.life / d.maxLife,
+        kind: d.kind
+      })),
+      liveSpeech: this.liveSpeech ? { ...this.liveSpeech } : null,
+      modeWizard: { ...this.modeWizard },
+      showMiniGuide: this.route === 'HOME' && !this.miniGuideDismissed && profile.clearedStages.length === 0
     };
   }
 }

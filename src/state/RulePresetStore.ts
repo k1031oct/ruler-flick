@@ -12,7 +12,14 @@ export interface GameRuleConfig {
   readonly turnTimeLimitSec: 0 | 10 | 20 | 30;
   readonly fallCriterion: 'COM' | 'EDGE_TOUCH';
   readonly pointMultiplier: 0.5 | 1.0 | 2.0;
+  /** 【V3.0】無重力タイム: OFF / EVENT（3ターンごと or 衝撃蓄積で発動） / ALWAYS（常時無重力） */
+  readonly zeroGMode: ZeroGMode;
+  /** 【V3.0】勝利条件: STANDARD（定規を落とす） / KINGS_GUARD（王様消しゴムを落とす） */
+  readonly matchRule: MatchRuleKind;
 }
+
+export type ZeroGMode = 'OFF' | 'EVENT' | 'ALWAYS';
+export type MatchRuleKind = 'STANDARD' | 'KINGS_GUARD';
 
 export interface NamedRulePreset {
   readonly id: string;
@@ -37,7 +44,9 @@ export const DEFAULT_STANDARD_RULE: GameRuleConfig = {
   roundsToWin: 1,
   turnTimeLimitSec: 0,
   fallCriterion: 'COM',
-  pointMultiplier: 1.0
+  pointMultiplier: 1.0,
+  zeroGMode: 'EVENT',
+  matchRule: 'STANDARD'
 };
 
 export const BUILTIN_PRESETS: ReadonlyArray<NamedRulePreset> = [
@@ -58,7 +67,9 @@ export const BUILTIN_PRESETS: ReadonlyArray<NamedRulePreset> = [
       roundsToWin: 2,
       turnTimeLimitSec: 20,
       fallCriterion: 'COM',
-      pointMultiplier: 1.0
+      pointMultiplier: 1.0,
+      zeroGMode: 'OFF',
+      matchRule: 'STANDARD'
     }
   },
   {
@@ -73,7 +84,18 @@ export const BUILTIN_PRESETS: ReadonlyArray<NamedRulePreset> = [
       roundsToWin: 2,
       turnTimeLimitSec: 10,
       fallCriterion: 'EDGE_TOUCH',
-      pointMultiplier: 2.0
+      pointMultiplier: 2.0,
+      zeroGMode: 'EVENT',
+      matchRule: 'STANDARD'
+    }
+  },
+  {
+    id: 'preset_kings_guard',
+    name: '王様護衛 (KING\'S GUARD)',
+    config: {
+      ...DEFAULT_STANDARD_RULE,
+      draftEnabled: false,
+      matchRule: 'KINGS_GUARD'
     }
   }
 ];
@@ -126,7 +148,8 @@ export class RulePresetStore {
   }
 
   /**
-   * ルール設定をコンパクトな共有ルールコード文字列 (例: RF2-1F-1-0-0-10) へエンコードする
+   * ルール設定をコンパクトな共有ルールコード文字列 (例: RF3-1F-1-0-0-10-1-0) へエンコードする
+   * 末尾2桁: 無重力モード (0=OFF,1=EVENT,2=ALWAYS) / 勝利条件 (0=通常,1=王様護衛)
    */
   public static encodeRuleCode(cfg: GameRuleConfig): string {
     const flags =
@@ -138,7 +161,9 @@ export class RulePresetStore {
     const flagHex = flags.toString(16).toUpperCase().padStart(2, '0');
     const fallBit = cfg.fallCriterion === 'EDGE_TOUCH' ? 1 : 0;
     const multCode = Math.round(cfg.pointMultiplier * 10);
-    return `RF2-${flagHex}-${cfg.roundsToWin}-${cfg.turnTimeLimitSec}-${fallBit}-${multCode}`;
+    const zeroG = cfg.zeroGMode === 'ALWAYS' ? 2 : cfg.zeroGMode === 'EVENT' ? 1 : 0;
+    const king = cfg.matchRule === 'KINGS_GUARD' ? 1 : 0;
+    return `RF3-${flagHex}-${cfg.roundsToWin}-${cfg.turnTimeLimitSec}-${fallBit}-${multCode}-${zeroG}-${king}`;
   }
 
   /**
@@ -146,8 +171,12 @@ export class RulePresetStore {
    */
   public static decodeRuleCode(code: string): GameRuleConfig | null {
     const trimmed = code.trim().toUpperCase();
-    const m = /^RF2-([0-9A-F]{2})-([123])-(0|10|20|30)-([01])-(5|10|20)$/.exec(trimmed);
+    // RF2（V2.x 旧コード）は無重力OFF・通常ルールとして読み込む（旧リプレイの再現性を保つ）
+    const m = /^RF([23])-([0-9A-F]{2})-([123])-(0|10|20|30)-([01])-(5|10|20)(?:-([012])-([01]))?$/.exec(trimmed);
     if (!m) return null;
+    const isV3 = m[1] === '3';
+    if (isV3 && (m[7] === undefined || m[8] === undefined)) return null;
+    m.splice(1, 1);
     const flags = parseInt(m[1], 16);
     const rounds = Number(m[2]) as 1 | 2 | 3;
     const timer = Number(m[3]) as 0 | 10 | 20 | 30;
@@ -163,7 +192,9 @@ export class RulePresetStore {
       roundsToWin: rounds,
       turnTimeLimitSec: timer,
       fallCriterion: fall,
-      pointMultiplier: mult
+      pointMultiplier: mult,
+      zeroGMode: isV3 ? (m[6] === '2' ? 'ALWAYS' : m[6] === '1' ? 'EVENT' : 'OFF') : 'OFF',
+      matchRule: isV3 && m[7] === '1' ? 'KINGS_GUARD' : 'STANDARD'
     };
   }
 

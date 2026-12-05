@@ -90,7 +90,8 @@ export interface RulerSkinDef {
 }
 
 export interface RulerSpec {
-  readonly id: RulerSpecId;
+  /** 'king_eraser' は王様護衛モード専用の盤上駒（購買部・装備には登場しない） */
+  readonly id: RulerSpecId | 'king_eraser';
   readonly name: string;
   readonly jokeDesc: string;
   readonly rank: number;
@@ -117,6 +118,8 @@ export interface RulerSpec {
   readonly stats5: FiveStageStats;
   readonly defaultSkinId: RulerSkinId;
   readonly hasRubberStrip?: boolean;
+  /** 【V3.0 王様護衛】王冠つき巨大MONO消しゴム（VIP） */
+  readonly isKingEraser?: boolean;
 }
 
 export interface PencilSpec {
@@ -1049,6 +1052,62 @@ export function resolveVisualRuler(rulerId: RulerSpecId, skinId: RulerSkinId, ow
       bevelHighlight: skin.bevelHighlight,
       pattern: skin.pattern,
       hasRubberStrip: Boolean(spec.hasRubberStrip)
+    }
+  };
+}
+
+/**
+ * 【V3.0 王様護衛（KING'S GUARD）】黄金の王冠をかぶった巨大MONO消しゴム（VIP）
+ * 通常定規の約3.5倍の質量・高摩擦。単発の軽い接触では少ししか動かない重厚な駒。
+ */
+export const KING_ERASER_SPEC: RulerSpec = {
+  id: 'king_eraser',
+  name: '王様消しゴム',
+  jokeDesc: '学級委員長の筆箱から出てきた、王冠つきの巨大MONO消しゴム。落とされたら学級崩壊。',
+  rank: 0,
+  pricePt: 0,
+  shapeKind: 'rect',
+  length: 7.2,
+  width: 3.6,
+  thickness: 1.5,
+  mass: 3.5,
+  stiffness: 3.0,
+  maxBendVisual: 0.02,
+  taperSharpness: 0.2,
+  baseGripBonus: 0.32,
+  airGlideBonus: -4.0,
+  warpedSpinBonus: 0,
+  staticSensitivity: 0,
+  comOffset: { x: 0, y: 0 },
+  localPolygon: [
+    { x: -3.6, y: -1.8 },
+    { x: 3.6, y: -1.8 },
+    { x: 3.6, y: 1.8 },
+    { x: -3.6, y: 1.8 }
+  ],
+  stats5: { weight: 5, glide: 1, flex: 1, spin: 1, gripResist: 5 },
+  defaultSkinId: 'skin_clear_blue',
+  isKingEraser: true
+};
+
+export function resolveKingEraserVisual(owner: Owner): VisualRuler {
+  const sleeve: Record<Owner, string> = {
+    P1: 'rgba(52, 120, 230, 0.96)',
+    P2: 'rgba(230, 110, 52, 0.96)',
+    P3: 'rgba(40, 190, 130, 0.96)',
+    P4: 'rgba(220, 90, 170, 0.96)'
+  };
+  return {
+    ...KING_ERASER_SPEC,
+    skinId: 'skin_clear_blue',
+    palette: {
+      fillRgba: 'rgba(246, 246, 240, 0.98)',
+      fillFlippedRgba: 'rgba(230, 230, 222, 0.98)',
+      strokeColor: sleeve[owner],
+      markingColor: '#1B2A24',
+      bevelHighlight: 'rgba(255,255,255,0.7)',
+      pattern: 'clear',
+      hasRubberStrip: false
     }
   };
 }
