@@ -43,7 +43,7 @@ export class CardboardStandee {
     this.art = document.createElement('canvas');
     this.art.width = texW;
     this.art.height = texH;
-    this.artCtx = this.art.getContext('2d', { willReadFrequently: true })!;
+    this.artCtx = this.art.getContext('2d')!;
     this.print = document.createElement('canvas');
     this.print.width = texW;
     this.print.height = texH;
