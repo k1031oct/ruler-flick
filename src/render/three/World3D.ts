@@ -367,6 +367,7 @@ export class World3D {
     );
     this.decalMesh.rotation.x = -Math.PI / 2;
     this.decalMesh.position.y = 0.03;
+    // 半透明の定規・ボトルより必ず先に描く（後に描くと粉や傷が定規の上に乗り、定規が透けて見える）
     this.decalMesh.renderOrder = 1;
     this.deskGroup.add(this.decalMesh);
 
@@ -612,6 +613,7 @@ export class World3D {
     const mesh = new THREE.Mesh(geo, [capMat, sideMat]);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
     const group = new THREE.Group();
     group.add(mesh);
     group.rotation.order = 'YXZ';
@@ -681,6 +683,9 @@ export class World3D {
       if (!e || e.key !== key) {
         if (e) this.scene.remove(e.group);
         e = { key, group: this.buildObstacle(o), seen: true };
+        e.group.traverse((c) => {
+          c.renderOrder = 2;
+        });
         this.obstacles.set(o.id, e);
         this.scene.add(e.group);
       }
