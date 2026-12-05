@@ -76,9 +76,40 @@ export class CharacterDirector {
     return null;
   }
 
-  private static pencilTail(cursor: Vec2, pressed: boolean): Vec2 {
+  private static pencilTail(cursor: Vec2, pressed: boolean, len = 96): Vec2 {
     const a = pressed ? -0.62 : -0.7;
-    return { x: cursor.x + Math.cos(a) * 96, y: cursor.y + Math.sin(a) * 96 };
+    return { x: cursor.x + Math.cos(a) * len, y: cursor.y + Math.sin(a) * len };
+  }
+
+  private oppFrame: { anchors: ReturnType<typeof computeOpponentAnchors>; style: CharacterStyle; pose: PersonPose; sway: number } | null = null;
+
+  /**
+   * 【2.5D】机上デカールに腕を、キャラ板に上半身を描くための2段階描画
+   * update で表情・手のポーズを更新（座標は desk フレーム）し、drawParts で好きなフレームに描く
+   */
+  public updateOpponent(
+    state: GameBattleUiState,
+    desk: DeskScreenFrame,
+    worldToScreen: (x: number, y: number) => Vec2,
+    cursor: Vec2,
+    clock: number,
+    dt: number,
+    headR?: number,
+    pencilLen = 96
+  ): boolean {
+    return this.computeOpponent(state, desk, worldToScreen, cursor, clock, dt, headR, pencilLen) !== null;
+  }
+
+  public drawOpponentParts(
+    ctx: CanvasRenderingContext2D,
+    parts: 'body' | 'arms',
+    clock: number,
+    bodyFrame?: { desk: DeskScreenFrame; headR: number }
+  ): { headCenter: Vec2; headRadius: number } | null {
+    const f = this.oppFrame;
+    if (!f) return null;
+    const anchors = bodyFrame ? computeOpponentAnchors(bodyFrame.desk, f.sway, bodyFrame.headR) : f.anchors;
+    return drawOpponentLookingDown(ctx, anchors, f.style, this.rig, f.pose, clock, parts);
   }
 
   /**
@@ -94,11 +125,29 @@ export class CharacterDirector {
     clock: number,
     dt: number
   ): { headCenter: Vec2; headRadius: number } | null {
+    if (!this.computeOpponent(state, desk, worldToScreen, cursorScreen, clock, dt)) return null;
+    const f = this.oppFrame!;
+    return drawOpponentLookingDown(ctx, f.anchors, f.style, this.rig, f.pose, clock);
+  }
+
+  private computeOpponent(
+    state: GameBattleUiState,
+    desk: DeskScreenFrame,
+    worldToScreen: (x: number, y: number) => Vec2,
+    cursorScreen: Vec2,
+    clock: number,
+    dt: number,
+    headROverride?: number,
+    pencilLen = 96
+  ): PersonPose | null {
     const style = this.resolveStyle(state);
-    if (!style) return null;
+    if (!style) {
+      this.oppFrame = null;
+      return null;
+    }
     const thinking = state.turnPhase === 'CPU_THINKING' || state.turnPhase === 'CPU_CHARGING';
     const sway = Math.sin(clock * 1.3) * 3 + (thinking ? Math.sin(clock * 5) * 2 : 0);
-    const anchors = computeOpponentAnchors(desk, sway);
+    const anchors = computeOpponentAnchors(desk, sway, headROverride);
     const head = { x: anchors.headCx, y: anchors.headCy };
 
     // 王様の危険度（相手側）
@@ -165,7 +214,7 @@ export class CharacterDirector {
       }
     } else {
       if (cpuHolding) {
-        const tail = CharacterDirector.pencilTail(cursorScreen, state.cursorState.isPressed);
+        const tail = CharacterDirector.pencilTail(cursorScreen, state.cursorState.isPressed, pencilLen);
         // 腕が届く範囲に制限
         const sh = anchors.shoulders[1];
         const dx = tail.x - sh.x;
@@ -210,7 +259,8 @@ export class CharacterDirector {
       slump,
       cheer
     };
-    return drawOpponentLookingDown(ctx, anchors, style, this.rig, pose, clock);
+    this.oppFrame = { anchors, style, pose, sway };
+    return pose;
   }
 
   /**

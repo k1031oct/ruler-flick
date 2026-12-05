@@ -475,10 +475,11 @@ export function drawHairFront(ctx: CanvasRenderingContext2D, style: CharacterSty
 /**
  * 顔（肌・陰影・目・眉・口・ほお・メガネ・小物）を描く
  */
-export function drawFace(ctx: CanvasRenderingContext2D, rig: FaceRig, style: CharacterStyle, r: number, clock: number): void {
+export function drawFace(ctx: CanvasRenderingContext2D, rig: FaceRig, style: CharacterStyle, r: number, clock: number, skipBase = false): void {
   const mood = rig.mood;
   const line = '#2a1d14';
 
+  if (!skipBase) {
   // 耳
   ctx.fillStyle = shade(style.skinHex, -0.06);
   for (const s of [-1, 1]) {
@@ -499,6 +500,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, rig: FaceRig, style: Cha
   ctx.strokeStyle = 'rgba(70, 40, 25, 0.35)';
   ctx.lineWidth = Math.max(1, r * 0.035);
   ctx.stroke();
+  }
 
   // ショック時は顔に縦線（青ざめ）
   if (mood === 'panic' || mood === 'cry') {

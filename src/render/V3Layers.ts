@@ -1,5 +1,6 @@
 import type { Vec2 } from '../data/StationeryCatalog';
 import { chalkRoundRect, SERIES_COLORS, SERIES_FONTS } from '../ui/SeriesShell';
+import { drawIllustHeadBack, drawIllustHeadFront, drawIllustTorso, illustReady } from './illust/CharacterIllust';
 import {
   drawFace,
   drawHairBack,
@@ -324,13 +325,13 @@ export interface OpponentAnchors {
   readonly shoulders: readonly [Vec2, Vec2];
 }
 
-export function computeOpponentAnchors(desk: DeskScreenFrame, sway: number): OpponentAnchors {
+export function computeOpponentAnchors(desk: DeskScreenFrame, sway: number, headROverride?: number): OpponentAnchors {
   const topLeft = desk.corners[3];
   const topRight = desk.corners[2];
   const edgeMidX = (topLeft.x + topRight.x) * 0.5;
   const edgeY = Math.min(topLeft.y, topRight.y);
   const deskW = Math.abs(topRight.x - topLeft.x);
-  const headR = Math.max(26, Math.min(58, deskW * 0.07));
+  const headR = headROverride ?? Math.max(26, Math.min(58, deskW * 0.07));
   const shoulderY = edgeY + headR * 0.15;
   const headCx = edgeMidX + sway;
   // 上部HUD（高さ約52px）に顔が隠れないよう、机に身を乗り出す位置まで下げる
@@ -409,9 +410,12 @@ export function drawOpponentLookingDown(
   style: CharacterStyle,
   rig: FaceRig,
   pose: PersonPose,
-  clock: number
+  clock: number,
+  parts: 'all' | 'body' | 'arms' = 'all'
 ): { headCenter: Vec2; headRadius: number } {
   const { headR, shoulderY, edgeY } = anchors;
+  const drawBody = parts !== 'arms';
+  const drawArms = parts !== 'body';
   const breathe = rig.breathe();
   const startleJump = rig.startle * headR * 0.18;
   const headCx = anchors.headCx;
@@ -419,12 +423,15 @@ export function drawOpponentLookingDown(
   const col = uniformColors(style.uniform);
 
   ctx.save();
+  if (drawArms) {
   // 机の表面に落ちる人物の影（見下ろしの映り込み）
   const shadowG = ctx.createRadialGradient(headCx, edgeY + headR * 0.4, 4, headCx, edgeY + headR * 0.4, headR * 3.4);
   shadowG.addColorStop(0, 'rgba(0,0,0,0.30)');
   shadowG.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = shadowG;
   ctx.fillRect(headCx - headR * 3.4, edgeY, headR * 6.8, headR * 2.6);
+  }
+  if (drawBody) {
 
   // 胴体（机の奥の縁から先は机に隠れる）
   ctx.save();
@@ -432,7 +439,13 @@ export function drawOpponentLookingDown(
   ctx.rect(headCx - headR * 4, 0, headR * 8, edgeY + headR * 0.05);
   ctx.clip();
   ctx.translate(headCx, shoulderY);
-  drawTorso(ctx, style, headR, breathe);
+  const illust = illustReady(style);
+  if (illust) {
+    ctx.scale(1 + breathe * 0.012, 1 + breathe * 0.02);
+    drawIllustTorso(ctx, style, headR);
+  } else {
+    drawTorso(ctx, style, headR, breathe);
+  }
   ctx.restore();
 
   // 後ろ髪 → 頭 → 顔 → 前髪 → 小物
@@ -447,15 +460,22 @@ export function drawOpponentLookingDown(
   ctx.beginPath();
   ctx.ellipse(0, headR * 0.95, headR * 0.6, headR * 0.2, 0, 0, Math.PI * 2);
   ctx.fill();
-  drawHairBack(ctx, style, headR, clock);
-  drawFace(ctx, rig, style, headR, clock);
-  drawHairFront(ctx, style, headR, clock);
-  drawHeadwear(ctx, style, headR, clock);
+  if (illust) {
+    drawIllustHeadBack(ctx, style, headR);
+    drawFace(ctx, rig, style, headR, clock, true);
+    drawIllustHeadFront(ctx, style, headR);
+  } else {
+    drawHairBack(ctx, style, headR, clock);
+    drawFace(ctx, rig, style, headR, clock);
+    drawHairFront(ctx, style, headR, clock);
+    drawHeadwear(ctx, style, headR, clock);
+  }
   ctx.restore();
+  }
 
   // 両腕（机の縁に前腕を乗せ、手が盤面に少しはみ出す）
   const armW = headR * 0.62;
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < (drawArms ? 2 : 0); i++) {
     const side = i === 0 ? -1 : 1;
     const sh = anchors.shoulders[i];
     const hand = pose.hands[i];
