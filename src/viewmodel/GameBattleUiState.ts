@@ -27,7 +27,7 @@ export type ScreenRoute = 'HOME' | 'SOLO_SELECT' | 'VERSUS_LOBBY' | 'BATTLE';
 
 export type ActiveModal = 'NONE' | 'TUTORIAL' | 'LIBRARY_SHOP' | 'RULE_EDITOR' | 'RESEARCH' | 'UPGRADE_DL';
 
-export type TutorialTab = 'CONTROLS' | 'PHENOMENA';
+export type TutorialTab = 'FLOW' | 'CONTROLS' | 'PHENOMENA';
 
 export type TurnPhase =
   | 'SETUP_DRAFT'
@@ -250,6 +250,8 @@ export interface GameBattleUiState {
   readonly isReplayPlayback: boolean;
   readonly activeModal: ActiveModal;
   readonly tutorialTab: TutorialTab;
+  /** 【V3.4】「1ゲームの流れ」タブの表示ページ（0 始まり） */
+  readonly tutorialFlowPage: number;
   readonly shopCategory: StationeryCategory;
   readonly ruleEditTarget: 'SOLO' | 'VERSUS';
   readonly statusToast: { readonly text: string; readonly ageSec: number } | null;

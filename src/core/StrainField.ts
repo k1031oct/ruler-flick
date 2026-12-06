@@ -249,6 +249,15 @@ export class StrainField {
   /**
    * 場の時間発展：拡散（波の伝播）＋ 渦度による流れの回転 ＋ 散逸 γ による減衰
    */
+  /** 【V3.4】CPU の先読み用：流れ・渦・未解放の波を消して静かな場に戻す */
+  public resetForLookahead(): void {
+    this.pulses = [];
+    this.charge = null;
+    this.flowX.fill(0);
+    this.flowY.fill(0);
+    this.vorticity.fill(0);
+  }
+
   public step(dt: number): void {
     const { cols, rows } = this;
     const diff = Math.min(0.24, 6.0 * dt);

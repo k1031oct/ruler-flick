@@ -18,6 +18,7 @@ export type UiActionPayload =
   | { readonly type: 'TOGGLE_FULLSCREEN' }
   | { readonly type: 'TOGGLE_CALLOUTS' }
   | { readonly type: 'SET_TUTORIAL_TAB'; readonly tab: TutorialTab }
+  | { readonly type: 'TUTORIAL_FLOW_PAGE'; readonly delta: number }
   | { readonly type: 'SET_SHOP_CATEGORY'; readonly category: StationeryCategory }
   | { readonly type: 'BUY_OR_EQUIP'; readonly category: StationeryCategory; readonly itemId: string }
   | { readonly type: 'SELECT_SOLO_STAGE'; readonly stageNumber: number }

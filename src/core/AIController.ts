@@ -92,6 +92,63 @@ export class AIController {
     return bestPlan;
   }
 
+  /**
+   * 【V3.4】先読み用の候補ショットを、ざっくり軌道予測の良い順に maxCount 本まで返す。
+   * 似た向き・強さの候補は間引き、つまむ位置（中央＝直進 / 端＝回転）も変えて幅を持たせる。
+   */
+  public proposeCandidates(
+    shooter: RulerBodyEntity,
+    target: RulerBodyEntity,
+    obstacles: ReadonlyArray<ObstacleBodyEntity>,
+    packetGrid: SpatialPacketGrid,
+    stage: StageConfig,
+    persona: AiPersonaStyle,
+    rng: PRNG,
+    maxCount: number
+  ): AIShotPlan[] {
+    if (maxCount <= 0) return [];
+    const from = { x: shooter.body.position.x, y: shooter.body.position.y };
+    const to = { x: target.body.position.x, y: target.body.position.y };
+    const halfW = stage.deskWidth * 0.5;
+    const halfH = stage.deskHeight * 0.5;
+    const nearEdge = Math.abs(from.x) > halfW - 6.5 || Math.abs(from.y) > halfH - 6.5;
+    const base = Math.atan2(to.y - from.y, to.x - from.x);
+
+    const scored: Array<{ angle: number; power: number; score: number }> = [];
+    for (let i = -10; i <= 10; i++) {
+      const angle = base + i * 0.07;
+      const dir = { x: Math.cos(angle), y: Math.sin(angle) };
+      for (const power of [0.4, 0.55, 0.7, 0.85, 1.0]) {
+        scored.push({
+          angle,
+          power,
+          score: this.evaluateTrajectory(from, to, dir, power, nearEdge, persona, obstacles, packetGrid, stage)
+        });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+
+    const picked: Array<{ angle: number; power: number }> = [];
+    for (const c of scored) {
+      if (picked.length >= Math.ceil(maxCount / 2)) break;
+      if (picked.some((p) => Math.abs(p.angle - c.angle) < 0.1 && Math.abs(p.power - c.power) < 0.2)) continue;
+      picked.push(c);
+    }
+
+    const plans: AIShotPlan[] = [];
+    const spinSide = rng.next() < 0.5 ? -1 : 1;
+    for (const p of picked) {
+      const dir = { x: Math.cos(p.angle), y: Math.sin(p.angle) };
+      plans.push({ pieceId: shooter.id, anchorLocal: this.clampToSpec(shooter, 0, 0), launchDirWorld: dir, chargePower: p.power });
+      if (plans.length >= maxCount) break;
+      // 端をつまんで回転をかける版（相手を巻き込む・角度を変える）
+      const off = shooter.spec.length * 0.3 * spinSide * (plans.length % 4 < 2 ? 1 : -1);
+      plans.push({ pieceId: shooter.id, anchorLocal: this.clampToSpec(shooter, off, 0), launchDirWorld: dir, chargePower: p.power });
+      if (plans.length >= maxCount) break;
+    }
+    return plans;
+  }
+
   private evaluateTrajectory(
     cpuPos: Vec2,
     playerPos: Vec2,
@@ -108,8 +165,9 @@ export class AIController {
 
     let simX = cpuPos.x;
     let simY = cpuPos.y;
-    let vx = dir.x * (30 + power * 85);
-    let vy = dir.y * (30 + power * 85);
+    // 【V3.4】本番の弾く強さ（V3.2.1: 26 + 78p）に合わせる
+    let vx = dir.x * (26 + power * 78);
+    let vy = dir.y * (26 + power * 78);
 
     let minPlayerDist = Infinity;
     let speedAtClosest = 0;

@@ -1,6 +1,7 @@
 import type { FiveStageStats } from '../data/StationeryCatalog';
 import type { UiActionPayload } from '../input/SnapController';
 import { SERIES_COLORS, SERIES_FONTS } from '../ui/SeriesShell';
+import { drawGameFlowTutorial } from './GameFlowTutorial';
 import type { FloatingCalloutItem, GameBattleUiState } from '../viewmodel/GameBattleUiState';
 
 export type RegisterHitFn = (x: number, y: number, w: number, h: number, action: UiActionPayload | 'BLOCKED') => void;
@@ -54,8 +55,30 @@ export class TutorialOverlay {
     const tabW = 148;
     const tabH = 44;
     const tabY = my + 14;
-    const tab1X = mx + mw * 0.5 - tabW - 10;
-    const tab2X = mx + mw * 0.5 + 10;
+    const tab0X = mx + mw * 0.5 - tabW * 1.5 - 16;
+    const tab1X = mx + mw * 0.5 - tabW * 0.5;
+    const tab2X = mx + mw * 0.5 + tabW * 0.5 + 16;
+
+    // 【V3.4】① 1ゲームの流れ（番号の丸を矢印でつないだアイコン）
+    this.drawIconTabButton(ctx, tab0X, tabY, tabW, tabH, state.tutorialTab === 'FLOW', SERIES_COLORS.accentSuccess, () => {
+      const cy = tabY + tabH * 0.5;
+      const xs = [tab0X + 36, tab0X + 74, tab0X + 112];
+      ctx.strokeStyle = SERIES_COLORS.textSecondary;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(xs[0] + 9, cy);
+      ctx.lineTo(xs[1] - 9, cy);
+      ctx.moveTo(xs[1] + 9, cy);
+      ctx.lineTo(xs[2] - 9, cy);
+      ctx.stroke();
+      xs.forEach((x, i) => {
+        ctx.fillStyle = i === 0 ? SERIES_COLORS.accentSuccess : i === 1 ? SERIES_COLORS.accentPrimary : SERIES_COLORS.accentDanger;
+        ctx.beginPath();
+        ctx.arc(x, cy, 7, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    });
+    registerHit(tab0X, tabY, tabW, tabH, { type: 'SET_TUTORIAL_TAB', tab: 'FLOW' });
 
     this.drawIconTabButton(ctx, tab1X, tabY, tabW, tabH, state.tutorialTab === 'CONTROLS', SERIES_COLORS.accentPhysics, () => {
       ctx.fillStyle = SERIES_COLORS.accentPhysics;
@@ -117,6 +140,11 @@ export class TutorialOverlay {
     const stageW = mw - 44;
     const stageH = mh - 134;
 
+    if (state.tutorialTab === 'FLOW') {
+      drawGameFlowTutorial(ctx, stageX, stageY, stageW, mh - 70 - 12, state.tutorialFlowPage, clock, registerHit);
+      ctx.restore();
+      return;
+    }
     if (state.tutorialTab === 'CONTROLS') {
       this.drawMotionControlsScene(ctx, stageX, stageY, stageW, stageH, clock);
     } else {
