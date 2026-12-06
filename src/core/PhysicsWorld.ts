@@ -13,6 +13,8 @@ export type { Owner };
 
 export const FIXED_DT = 1 / 60;
 const SUBSTEPS = 4;
+/** CPU の先読み用ワールドの細分ステップ数（精度より速さ優先） */
+const LOOKAHEAD_SUBSTEPS = 2;
 
 export interface RulerBodyEntity {
   readonly id: string;
@@ -133,6 +135,11 @@ export class PhysicsWorld {
   private readonly obstacleMat = new CANNON.Material('obstacle');
   private readonly rampMat = new CANNON.Material('ramp');
   private impactCooldownMs = 0;
+  /** 環境（風・結露）を何ステップに 1 回更新するか（本番は 1 = 毎ステップ） */
+  public envUpdateStride = 1;
+  /** CPU の先読み用の軽量モード（本番では false） */
+  public lookaheadLite = false;
+  private envTick = 0;
 
   /** 連続低速フレーム数（10フレーム = 約0.16秒で即座に静止確定） */
   private lowVelocityFrames = 0;
@@ -315,15 +322,22 @@ export class PhysicsWorld {
     const dt = FIXED_DT;
     this.impactCooldownMs = Math.max(0, this.impactCooldownMs - dt * 1000);
 
-    this.packetGrid.updateEnvironment(dt, this.getShadowSources());
+    // 【V3.4】CPU の先読み用ワールドでは、ゆっくり変わる環境（風・結露）の更新を間引いて軽くする
+    this.envTick++;
+    if (this.envTick % this.envUpdateStride === 0) {
+      this.packetGrid.updateEnvironment(dt * this.envUpdateStride, this.getShadowSources());
+    }
 
-    const subDt = dt / SUBSTEPS;
+    const substeps = this.lookaheadLite ? LOOKAHEAD_SUBSTEPS : SUBSTEPS;
+    const subDt = dt / substeps;
     const prevSpeeds = this.rulers.map((r) => r.body.velocity.length());
 
-    for (let s = 0; s < SUBSTEPS; s++) {
+    for (let s = 0; s < substeps; s++) {
       for (const entity of this.rulers) {
         if (entity.isFallen) continue;
         const { body, spec } = entity;
+        // 【V3.4】先読み用ワールドでは、止まっている駒の机面計算を省いて軽くする
+        if (this.lookaheadLite && body.velocity.lengthSquared() < 0.09 && Math.abs(body.angularVelocity.z) < 0.2) continue;
         const { yaw, pitch, roll } = extractEulerAndFlip(body.quaternion);
         const result = this.packetGrid.integrateRulerForces(
           spec,
@@ -351,7 +365,7 @@ export class PhysicsWorld {
           entity.dynamicThermalWarp = Math.max(0, entity.dynamicThermalWarp - 0.015 * subDt);
         }
 
-        if (s === SUBSTEPS - 1) entity.packetSummary = result;
+        if (s === substeps - 1) entity.packetSummary = result;
       }
 
       this.applyStrainFieldCoupling();
@@ -360,7 +374,11 @@ export class PhysicsWorld {
       if (this.zeroGravity) this.applyZeroGravityConstraints(subDt, events);
     }
 
-    this.strainField.step(dt);
+    if (!this.lookaheadLite) {
+      this.strainField.step(dt);
+    } else if (this.envTick % 2 === 0) {
+      this.strainField.step(dt * 2);
+    }
     this.zeroGClock += dt;
     this.replenishAmbientDust(dt);
     for (const imp of events.impacts) {
@@ -517,6 +535,11 @@ export class PhysicsWorld {
   // =========================================================================
   // 【V3.0】無重力タイム（ZERO-G TIME）
   // =========================================================================
+
+  /** 【V3.4】無重力中に机の外周バリアが効いているか（CPU の先読みで本番と同じ条件にするため） */
+  public hasZeroGBarrier(): boolean {
+    return this.zeroGBarrier;
+  }
 
   public isZeroGravity(): boolean {
     return this.zeroGravity;

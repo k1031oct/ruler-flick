@@ -31,6 +31,7 @@ function createMockCanvas() {
     arcTo() {},
     ellipse() {},
     quadraticCurveTo() {},
+    bezierCurveTo() {},
     rect() {},
     fillRect() {},
     strokeRect() {},
@@ -258,7 +259,7 @@ try {
   assert.equal(vm.update(1 / 60).route, 'BATTLE', '本日の課題ボタンからBATTLE画面へ遷移');
   vm.onUiAction({ type: 'NAVIGATE', route: 'HOME' });
 
-  // 2. ノンバーバル（文字ゼロ）原則の厳密検証
+  // 2. ノンバーバル（文字ゼロ）原則の厳密検証（操作・現象の図解タブ。V3.4 の「流れ」タブは文章で説明する）
   const tut = new TutorialOverlay();
   const tutCanvas = createMockCanvas();
   for (const tab of ['CONTROLS', 'PHENOMENA']) {
@@ -645,6 +646,70 @@ try {
     }
     assert.ok(sawSlow, '決着の瞬間にスローモーション');
     assert.ok(reachedResult, 'スローモーション後にリザルトへ進む');
+  }
+
+  // V3.4 CPU の先読み：候補を影武者ワールドで試し打ちして選ぶ（本番ワールドは触らない・同じ盤面なら同じ手）
+  {
+    const planOf = (seed, rule) => {
+      const rr = new RulePresetRepository();
+      rr.updateRules('SOLO', { draftEnabled: false, matchRule: rule, zeroGMode: 'OFF', roundsToWin: 1 });
+      const cvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), rr, sound, gifExporter);
+      cvm.onUiAction({ type: 'CLOSE_MODAL' });
+      cvm.startSoloBattle(4, seed);
+      cvm['activeModal'] = 'NONE';
+      cvm['roulette'] = null;
+      cvm['matchFirstActor'] = 'P2';
+      cvm['beginFirstTurn']('P2');
+      assert.equal(cvm['turnPhase'], 'CPU_THINKING', 'CPU 先攻なら CPU が考え始める');
+      const before = cvm['physicsWorld'].rulers.map((r) => [r.id, r.body.position.x, r.body.position.y]);
+      let frames = 0;
+      while (cvm['turnPhase'] === 'CPU_THINKING' && frames < 60 * 12) {
+        cvm.update(1 / 60);
+        frames++;
+      }
+      assert.equal(cvm['turnPhase'], 'CPU_CHARGING', `CPU が手を決めて構える (${rule})`);
+      const after = cvm['physicsWorld'].rulers.map((r) => [r.id, r.body.position.x, r.body.position.y]);
+      before.forEach((b, i) => {
+        assert.ok(Math.hypot(b[1] - after[i][1], b[2] - after[i][2]) < 0.5, '先読み中も本番の駒は動かない');
+      });
+      assert.ok(cvm['cpuShotPlan']?.pieceId, '打つ駒が決まっている');
+      return JSON.stringify(cvm['cpuShotPlan']);
+    };
+    for (const rule of ['STANDARD', 'KINGS_GUARD']) {
+      assert.equal(planOf(3131, rule), planOf(3131, rule), `同じ盤面なら CPU は同じ手を選ぶ (${rule})`);
+    }
+  }
+
+  // V3.4 チュートリアル「1ゲームの流れ」：初回と「?」は流れタブの 1 ページ目から、ページ送り・はじめるで閉じる
+  {
+    globalThis.localStorage.clear();
+    const fvm = new GameBattleViewModel(stageRepo, rulerRepo, new PlayerProgressRepository(stageRepo.getTotalStages()), new RulePresetRepository(), sound, gifExporter);
+    let fs = fvm.update(1 / 60);
+    assert.equal(fs.activeModal, 'TUTORIAL', '初回起動でチュートリアル');
+    assert.equal(fs.tutorialTab, 'FLOW', '最初は 1 ゲームの流れ');
+    assert.equal(fs.tutorialFlowPage, 0);
+    const fCanvas = createMockCanvas();
+    const hits = [];
+    for (let i = 0; i < 8; i++) {
+      fs = fvm.update(1 / 60);
+      hits.length = 0;
+      tut.drawModal(fCanvas._ctx, fs, 1280, 760, 0.7 + i, (x, y, w, h, a) => hits.push(a));
+      fvm.onUiAction({ type: 'TUTORIAL_FLOW_PAGE', delta: 1 });
+    }
+    fs = fvm.update(1 / 60);
+    assert.equal(fs.tutorialFlowPage, 5, '最後のページで止まる');
+    hits.length = 0;
+    tut.drawModal(fCanvas._ctx, fs, 1280, 760, 1, (x, y, w, h, a) => hits.push(a));
+    assert.ok(hits.some((a) => a && a.type === 'CLOSE_MODAL'), '最後のページに「はじめる」');
+    fvm.handleKeyDown('ArrowLeft');
+    assert.equal(fvm.update(1 / 60).tutorialFlowPage, 4, '← キーで前のページ');
+    fvm.onUiAction({ type: 'CLOSE_MODAL' });
+    fvm.onUiAction({ type: 'OPEN_MODAL', modal: 'TUTORIAL' });
+    fs = fvm.update(1 / 60);
+    assert.equal(fs.tutorialTab, 'FLOW', '「?」で開くと流れタブ');
+    assert.equal(fs.tutorialFlowPage, 0, '「?」で開くと 1 ページ目から');
+    // 狭い画面でも描ける
+    tut.drawModal(fCanvas._ctx, fs, 640, 360, 2, () => {});
   }
 
   console.log(`ALL V3.0 ZERO-G & KING'S GUARD + V2.7 SERIES FOUNDATION TESTS PASSED! (Settle frames: ${framesUntilAim})`);

@@ -6,7 +6,8 @@ import { freshSeed, mixSeed, PRNG } from '../core/PRNG';
 import { ReplayEngine, type ReplayPayload, type TurnShotRecord } from '../core/ReplayEngine';
 import { SoundEngine } from '../core/SoundEngine';
 import { isPointInConvexPolygon, SpatialPacketGrid } from '../core/SpatialPacketGrid';
-import type { NpcCharacterDef } from '../data/CharacterCatalog';
+import type { AiPersonaStyle, NpcCharacterDef } from '../data/CharacterCatalog';
+import { captureWorld, RolloutRunner, scoreOutcome, type WorldSnapshot } from '../core/ShotLookahead';
 import {
   DOWNLOAD_EDITION_URL,
   isCatalogItemAvailableInCurrentEdition,
@@ -29,6 +30,7 @@ import type { UiActionPayload } from '../input/SnapController';
 import { SetupPhaseManager, type DraftPlacement } from '../modes/SetupPhaseManager';
 import { VersusManager, type VersusSubMode } from '../modes/VersusManager';
 import { DeskFeelTracker } from './DeskFeelTracker';
+import { GAME_FLOW_PAGE_COUNT } from '../screens/GameFlowTutorial';
 import { P2PConnector, type P2PWireMessage } from '../network/P2PConnector';
 import type { GifExporter } from '../render/GifExporter';
 import type { PlayerProgressRepository } from '../repository/PlayerProgressRepository';
@@ -78,7 +80,8 @@ export class GameBattleViewModel {
   private route: ScreenRoute = 'HOME';
   private activeModal: ActiveModal = 'NONE';
   private upgradePromptContext = '';
-  private tutorialTab: TutorialTab = 'CONTROLS';
+  private tutorialTab: TutorialTab = 'FLOW';
+  private tutorialFlowPage = 0;
   private shopCategory: StationeryCategory = 'RULERS';
   private ruleEditTarget: 'SOLO' | 'VERSUS' = 'SOLO';
   private statusToast: { text: string; ageSec: number } | null = null;
@@ -94,6 +97,31 @@ export class GameBattleViewModel {
   private packetGrid!: SpatialPacketGrid;
   private physicsWorld!: PhysicsWorld;
   private readonly aiController = new AIController();
+  /** 【V3.4】影武者ワールドを作り直すための材料（本番ワールドを組んだときの条件） */
+  private worldRecipe: {
+    effectiveStage: StageConfig;
+    p1Loadout: Loadout;
+    p2Loadout: Loadout;
+    drafts: ReadonlyArray<DraftPlacement>;
+  } | null = null;
+  /** 【V3.4】CPU の先読み（候補を数フレームに分けて試し打ちする） */
+  private cpuThink: {
+    snapshot: WorldSnapshot;
+    shadow: PhysicsWorld | null;
+    runner: RolloutRunner | null;
+    currentIdx: number;
+    startedAtMs: number;
+    stage: 'NOMINAL' | 'WOBBLE';
+    queue: number[];
+    nominal: number[];
+    candidates: AIShotPlan[];
+    idx: number;
+    best: AIShotPlan | null;
+    bestScore: number;
+    rng: PRNG;
+    skill: number;
+    persona: AiPersonaStyle;
+  } | null = null;
   private readonly setupManager = new SetupPhaseManager();
   private readonly versusManager = new VersusManager();
   private readonly p2pConnector = new P2PConnector();
@@ -205,7 +233,8 @@ export class GameBattleViewModel {
     const profile = this.progressRepo.getProfile();
     if (!profile.tutorialSeen) {
       this.activeModal = 'TUTORIAL';
-      this.tutorialTab = 'CONTROLS';
+      this.tutorialTab = 'FLOW';
+      this.tutorialFlowPage = 0;
     }
     this.enterHomeSandbox();
   }
@@ -399,25 +428,20 @@ export class GameBattleViewModel {
   }
 
   /**
-   * ルール設定とドラフト配置結果を反映して決定論的物理ワールドを構築する
+   * ルール・ドラフト配置から物理ワールドを組み立てる（本番用と、CPU の先読み用の影武者ワールドで共用）
    */
-  private spawnBattleWorld(
+  private buildBattlePhysics(
+    effectiveStage: StageConfig,
     p1Loadout: Loadout,
     p2Loadout: Loadout,
     drafts: ReadonlyArray<DraftPlacement>
-  ): void {
-    const effectiveStage: StageConfig = this.activeRules.windEnabled
-      ? this.stageConfig
-      : { ...this.stageConfig, baseWind: { x: 0, y: 0 } };
-
-    this.packetGrid = new SpatialPacketGrid(effectiveStage, {
+  ): { grid: SpatialPacketGrid; world: PhysicsWorld } {
+    const grid = new SpatialPacketGrid(effectiveStage, {
       condensationEnabled: this.activeRules.condensationEnabled,
       snapDownEnabled: this.activeRules.snapDownEnabled,
       thermalEnabled: this.activeRules.thermalEnabled
     });
-    this.physicsWorld = new PhysicsWorld(effectiveStage, this.packetGrid, this.activeRules.fallCriterion);
-    this.deskFeel.bindStage(`battle|${this.matchSeed}|${effectiveStage.stageNumber}|${effectiveStage.deskWidth}x${effectiveStage.deskHeight}`);
-    this.deskFeel.resetBodies();
+    const world = new PhysicsWorld(effectiveStage, grid, this.activeRules.fallCriterion);
 
     const p1Vis = this.rulerRepo.getVisualRuler(p1Loadout.rulerId, p1Loadout.skinId, 'P1');
     const p2Vis = this.rulerRepo.getVisualRuler(p2Loadout.rulerId, p2Loadout.skinId, 'P2');
@@ -430,19 +454,19 @@ export class GameBattleViewModel {
       const p3Vis = this.rulerRepo.getVisualRuler(l3.rulerId, l3.skinId, 'P3');
       const p4Vis = this.rulerRepo.getVisualRuler(l4.rulerId, l4.skinId, 'P4');
 
-      this.physicsWorld.addRuler('ruler_p1', 'P1', p1Vis, { x: 0, y: -hh + 8.5 }, 0);
-      this.physicsWorld.addRuler('ruler_p2', 'P2', p2Vis, { x: 0, y: hh - 8.5 }, Math.PI);
-      this.physicsWorld.addRuler('ruler_p3', 'P3', p3Vis, { x: -hw + 10.5, y: 0 }, -Math.PI * 0.5);
-      this.physicsWorld.addRuler('ruler_p4', 'P4', p4Vis, { x: hw - 10.5, y: 0 }, Math.PI * 0.5);
+      world.addRuler('ruler_p1', 'P1', p1Vis, { x: 0, y: -hh + 8.5 }, 0);
+      world.addRuler('ruler_p2', 'P2', p2Vis, { x: 0, y: hh - 8.5 }, Math.PI);
+      world.addRuler('ruler_p3', 'P3', p3Vis, { x: -hw + 10.5, y: 0 }, -Math.PI * 0.5);
+      world.addRuler('ruler_p4', 'P4', p4Vis, { x: hw - 10.5, y: 0 }, Math.PI * 0.5);
     } else {
-      this.physicsWorld.addRuler(
+      world.addRuler(
         'ruler_p1',
         'P1',
         p1Vis,
         effectiveStage.playerStart.position,
         effectiveStage.playerStart.yawRad
       );
-      this.physicsWorld.addRuler(
+      world.addRuler(
         'ruler_p2',
         'P2',
         p2Vis,
@@ -456,12 +480,12 @@ export class GameBattleViewModel {
       const hh = effectiveStage.deskHeight * 0.5;
       const kx1 = Math.max(-12, Math.min(12, -effectiveStage.playerStart.position.x * 1.5));
       const kx2 = Math.max(-12, Math.min(12, -effectiveStage.cpuStart.position.x * 1.5));
-      this.physicsWorld.addRuler('king_p1', 'P1', resolveKingEraserVisual('P1'), { x: kx1, y: -hh * 0.4 }, 0);
-      this.physicsWorld.addRuler('king_p2', 'P2', resolveKingEraserVisual('P2'), { x: kx2, y: hh * 0.4 }, Math.PI);
+      world.addRuler('king_p1', 'P1', resolveKingEraserVisual('P1'), { x: kx1, y: -hh * 0.4 }, 0);
+      world.addRuler('king_p2', 'P2', resolveKingEraserVisual('P2'), { x: kx2, y: hh * 0.4 }, Math.PI);
     }
 
     for (const obs of effectiveStage.obstacles) {
-      this.physicsWorld.addObstacle(
+      world.addObstacle(
         obs.id,
         obs.kind,
         this.rulerRepo.getObstacleSpec(obs.kind),
@@ -474,16 +498,38 @@ export class GameBattleViewModel {
     // ドラフト配置オブジェクトの反映（下敷きブースト床・水滴スポイト結露源含む）
     drafts.forEach((d, idx) => {
       const spec = this.rulerRepo.getObstacleSpec(d.kind);
-      this.physicsWorld.addObstacle(`draft_${d.owner}_${idx}`, d.kind, spec, d.position, d.yawRad, d.owner);
+      world.addObstacle(`draft_${d.owner}_${idx}`, d.kind, spec, d.position, d.yawRad, d.owner);
       if (d.kind === 'boost_sheet') {
-        this.packetGrid.applyBoostPad(d.position.x, d.position.y, spec.sizeX ?? 11, spec.sizeY ?? 7, d.yawRad);
+        grid.applyBoostPad(d.position.x, d.position.y, spec.sizeX ?? 11, spec.sizeY ?? 7, d.yawRad);
       } else if (d.kind === 'water_dropper') {
-        this.packetGrid.addHumiditySource(d.position.x, d.position.y, 13.0);
+        grid.addHumiditySource(d.position.x, d.position.y, 13.0);
       }
     });
 
     // 空間パケット初期ウォームアップ（水筒・スポイト風下の結露生成）
-    this.packetGrid.warmUp(this.physicsWorld.getShadowSources(), 24);
+    grid.warmUp(world.getShadowSources(), 24);
+    return { grid, world };
+  }
+
+  /**
+   * ルール設定とドラフト配置結果を反映して決定論的物理ワールドを構築する
+   */
+  private spawnBattleWorld(
+    p1Loadout: Loadout,
+    p2Loadout: Loadout,
+    drafts: ReadonlyArray<DraftPlacement>
+  ): void {
+    const effectiveStage: StageConfig = this.activeRules.windEnabled
+      ? this.stageConfig
+      : { ...this.stageConfig, baseWind: { x: 0, y: 0 } };
+
+    const built = this.buildBattlePhysics(effectiveStage, p1Loadout, p2Loadout, drafts);
+    this.packetGrid = built.grid;
+    this.physicsWorld = built.world;
+    this.worldRecipe = { effectiveStage, p1Loadout, p2Loadout, drafts };
+    this.cpuThink = null;
+    this.deskFeel.bindStage(`battle|${this.matchSeed}|${effectiveStage.stageNumber}|${effectiveStage.deskWidth}x${effectiveStage.deskHeight}`);
+    this.deskFeel.resetBodies();
 
     this.replayEngine.beginRecording({
       seed: this.matchSeed,
@@ -552,6 +598,10 @@ export class GameBattleViewModel {
       }
       return;
     }
+    if (this.activeModal === 'TUTORIAL' && this.tutorialTab === 'FLOW' && (key === 'ArrowRight' || key === 'ArrowLeft')) {
+      this.onUiAction({ type: 'TUTORIAL_FLOW_PAGE', delta: key === 'ArrowRight' ? 1 : -1 });
+      return;
+    }
     if (key === 'f' || key === 'F') {
       this.toggleBrowserFullscreen();
       return;
@@ -599,6 +649,11 @@ export class GameBattleViewModel {
           const total = this.replayEngine.getFrames().length;
           this.researchCursor = Math.max(0, total - 1);
           this.researchPlaying = false;
+        }
+        if (action.modal === 'TUTORIAL') {
+          // 「?」から開いたときは、まず 1 ゲームの流れの最初のページから
+          this.tutorialTab = 'FLOW';
+          this.tutorialFlowPage = 0;
         }
         this.activeModal = action.modal;
         break;
@@ -664,6 +719,12 @@ export class GameBattleViewModel {
 
       case 'SET_TUTORIAL_TAB': {
         this.tutorialTab = action.tab;
+        this.soundEngine.playUiClick();
+        break;
+      }
+
+      case 'TUTORIAL_FLOW_PAGE': {
+        this.tutorialFlowPage = Math.max(0, Math.min(GAME_FLOW_PAGE_COUNT - 1, this.tutorialFlowPage + action.delta));
         this.soundEngine.playUiClick();
         break;
       }
@@ -1599,67 +1660,22 @@ export class GameBattleViewModel {
         this.stepDeterministicPhysics(dt, false);
         if (this.isReplayPlayback) break;
         this.phaseTimerSec += dt;
-        if (this.phaseTimerSec >= 0.32) {
-          const shotRngKg = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 211));
-          if (this.isKingsGuard()) {
-            const rivalOwner: Owner = this.activeActor === 'P1' ? 'P2' : 'P1';
-            const kgPlan = this.aiController.computeKingsGuardShot(
-              { ruler: this.findPiece(this.activeActor, 'RULER'), king: this.findPiece(this.activeActor, 'KING') },
-              { ruler: this.findPiece(rivalOwner, 'RULER'), king: this.findPiece(rivalOwner, 'KING') },
-              this.physicsWorld.obstacles,
-              this.packetGrid,
-              this.stageConfig,
-              this.opponentNpc?.persona ?? 'balanced',
-              shotRngKg
-            );
-            if (kgPlan) {
-              this.cpuShotPlan = kgPlan;
-              this.controlledPieceId = kgPlan.pieceId ?? null;
-              this.chargeAnchorLocal = kgPlan.anchorLocal;
-              this.chargeLaunchDirWorld = kgPlan.launchDirWorld;
-              this.chargeBendRatio = 0;
-              this.soundEngine.playPress();
-              this.turnPhase = 'CPU_CHARGING';
-              this.phaseTimerSec = 0;
-              break;
-            }
-          }
-          const cpu = this.physicsWorld.rulers.find((r) => r.owner === this.activeActor && !r.isFallen && !r.isKing);
-          const rivals = this.physicsWorld.rulers.filter((r) => r.owner !== this.activeActor && !r.isFallen && !r.isKing);
-          if (!cpu || rivals.length === 0) {
+        if (this.phaseTimerSec < 0.32) break;
+        if (!this.cpuThink) {
+          if (!this.beginCpuThink()) {
             this.activeActor = this.findNextAliveActor(this.activeActor);
             this.turnPhase = this.activeActor === 'P1' ? 'AIM' : 'CPU_THINKING';
             this.phaseTimerSec = 0;
             break;
           }
-          // 最も近い生存ライバルをターゲットに選ぶ
-          let target = rivals[0];
-          let bestDist = Infinity;
-          for (const rv of rivals) {
-            const d = Math.hypot(rv.body.position.x - cpu.body.position.x, rv.body.position.y - cpu.body.position.y);
-            if (d < bestDist) {
-              bestDist = d;
-              target = rv;
-            }
-          }
-          const shotRng = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 101));
-          const persona =
-            this.activeActor === 'P3'
-              ? 'blitz_spin'
-              : this.activeActor === 'P4'
-                ? 'tank_boss'
-                : (this.opponentNpc?.persona ?? 'balanced');
-          this.cpuShotPlan = this.aiController.computeBestShot(
-            cpu,
-            target,
-            this.physicsWorld.obstacles,
-            this.packetGrid,
-            this.stageConfig,
-            persona,
-            shotRng
-          );
-          this.chargeAnchorLocal = this.cpuShotPlan.anchorLocal;
-          this.chargeLaunchDirWorld = this.cpuShotPlan.launchDirWorld;
+        }
+        const plan = this.continueCpuThink();
+        if (plan) {
+          this.cpuThink = null;
+          this.cpuShotPlan = plan;
+          this.controlledPieceId = plan.pieceId ?? null;
+          this.chargeAnchorLocal = plan.anchorLocal;
+          this.chargeLaunchDirWorld = plan.launchDirWorld;
           this.chargeBendRatio = 0;
           this.soundEngine.playPress();
           this.turnPhase = 'CPU_CHARGING';
@@ -1921,6 +1937,220 @@ export class GameBattleViewModel {
           yaw: extractEulerAndFlip(o.body!.quaternion).yaw
         }))
     });
+  }
+
+  // =========================================================================
+  // 【V3.4】CPU の先読み（候補ショットを影武者ワールドで試し打ちして選ぶ）
+  // =========================================================================
+
+  /** 候補ショットを集めて先読みを始める。打てる駒・狙う相手がいなければ false */
+  private beginCpuThink(): boolean {
+    const actor = this.activeActor;
+    const rng = new PRNG(mixSeed(this.matchSeed, this.turnCounter + 101));
+    const persona: AiPersonaStyle =
+      actor === 'P3' ? 'blitz_spin' : actor === 'P4' ? 'tank_boss' : (this.opponentNpc?.persona ?? 'balanced');
+    const skill = Math.max(0.3, Math.min(1, this.stageConfig.aiSkill));
+    // 強いステージほど多くの手を読む（第1話 ≈ 8 手、終盤 ≈ 12 手。上位 4 手はブレも試す）
+    const budget = Math.round(5 + 7 * skill);
+    const obstacles = this.physicsWorld.obstacles;
+    const alive = (r: RulerBodyEntity | null): RulerBodyEntity | null => (r && !r.isFallen ? r : null);
+    const candidates: AIShotPlan[] = [];
+
+    if (this.isKingsGuard()) {
+      const rivalOwner: Owner = actor === 'P1' ? 'P2' : 'P1';
+      const ownRuler = alive(this.findPiece(actor, 'RULER'));
+      const ownKing = alive(this.findPiece(actor, 'KING'));
+      const rivalRuler = alive(this.findPiece(rivalOwner, 'RULER'));
+      const rivalKing = alive(this.findPiece(rivalOwner, 'KING'));
+      const kg = this.aiController.computeKingsGuardShot(
+        { ruler: ownRuler, king: ownKing },
+        { ruler: rivalRuler, king: rivalKing },
+        obstacles,
+        this.packetGrid,
+        this.stageConfig,
+        persona,
+        new PRNG(mixSeed(this.matchSeed, this.turnCounter + 211))
+      );
+      if (kg?.pieceId) candidates.push(kg);
+      const shooter = ownRuler ?? ownKing;
+      if (shooter && rivalKing) {
+        candidates.push(
+          ...this.aiController.proposeCandidates(shooter, rivalKing, obstacles, this.packetGrid, this.stageConfig, persona, rng, Math.ceil(budget * 0.6))
+        );
+      }
+      if (ownRuler && rivalRuler) {
+        candidates.push(
+          ...this.aiController.proposeCandidates(ownRuler, rivalRuler, obstacles, this.packetGrid, this.stageConfig, persona, rng, Math.ceil(budget * 0.25))
+        );
+      }
+      if (ownKing) {
+        // 王様を机の中央へ逃がす手も必ず比べる
+        const toCenter = Math.atan2(-ownKing.body.position.y, -ownKing.body.position.x);
+        for (const power of [0.45, 0.65]) {
+          candidates.push({
+            pieceId: ownKing.id,
+            intent: 'EVADE',
+            anchorLocal: { x: 0, y: 0 },
+            launchDirWorld: { x: Math.cos(toCenter), y: Math.sin(toCenter) },
+            chargePower: power
+          });
+        }
+      }
+    } else {
+      const cpu = this.physicsWorld.rulers.find((r) => r.owner === actor && !r.isFallen && !r.isKing);
+      if (!cpu) return false;
+      const rivals = this.physicsWorld.rulers
+        .filter((r) => r.owner !== actor && !r.isFallen && !r.isKing)
+        .sort(
+          (a, b) =>
+            Math.hypot(a.body.position.x - cpu.body.position.x, a.body.position.y - cpu.body.position.y) -
+            Math.hypot(b.body.position.x - cpu.body.position.x, b.body.position.y - cpu.body.position.y)
+        );
+      if (rivals.length === 0) return false;
+      const classic = this.aiController.computeBestShot(cpu, rivals[0], obstacles, this.packetGrid, this.stageConfig, persona, rng);
+      candidates.push({ ...classic, pieceId: cpu.id });
+      // 攻めが危ないときのために、机の中央へ下がる手も必ず比べる（時間切れでも読めるよう先頭側に）
+      const toCenter = Math.atan2(-cpu.body.position.y, -cpu.body.position.x);
+      for (const power of [0.3, 0.45]) {
+        candidates.push({
+          pieceId: cpu.id,
+          anchorLocal: { x: 0, y: 0 },
+          launchDirWorld: { x: Math.cos(toCenter), y: Math.sin(toCenter) },
+          chargePower: power
+        });
+      }
+      const split = rivals.length > 1 ? [Math.ceil(budget * 0.65), Math.floor(budget * 0.35)] : [budget];
+      rivals.slice(0, split.length).forEach((rv, i) => {
+        candidates.push(
+          ...this.aiController.proposeCandidates(cpu, rv, obstacles, this.packetGrid, this.stageConfig, persona, rng, split[i])
+        );
+      });
+    }
+
+    if (candidates.length === 0) return false;
+    this.cpuThink = {
+      snapshot: captureWorld(this.physicsWorld),
+      shadow: null,
+      runner: null,
+      currentIdx: -1,
+      startedAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      stage: 'NOMINAL',
+      queue: candidates.map((_, i) => i),
+      nominal: candidates.map(() => -Infinity),
+      candidates,
+      idx: 0,
+      best: null,
+      bestScore: -Infinity,
+      rng,
+      skill,
+      persona
+    };
+    return true;
+  }
+
+  /**
+   * 先読みを 1 フレーム分進める。全候補を読み終えたら打つ手を返す（それまでは null）。
+   * 1 フレームあたり数ミリ秒で区切るので、遅い端末でも画面は止まらない（結論は端末の速さに依らない）。
+   */
+  private continueCpuThink(): AIShotPlan | null {
+    const t = this.cpuThink;
+    if (!t) return null;
+    const recipe = this.worldRecipe;
+    if (!recipe) return t.candidates[0];
+    if (!t.shadow || !t.runner) {
+      t.shadow = this.buildBattlePhysics(recipe.effectiveStage, recipe.p1Loadout, recipe.p2Loadout, recipe.drafts).world;
+      t.shadow.envUpdateStride = 8;
+      t.shadow.lookaheadLite = true;
+      t.runner = new RolloutRunner(t.shadow);
+      return null;
+    }
+    const loadout = this.getLoadoutForOwner(this.activeActor);
+    const pencil = this.rulerRepo.getPencilSpec(loadout.pencilId);
+    const cap = this.rulerRepo.getCapSpec(loadout.capId);
+    const modifiers = {
+      powerScale: pencil.powerScale * cap.powerScale,
+      spinTorqueScale: pencil.spinTorqueScale,
+      hopZScale: cap.hopZScale + (pencil.scoopHopBonus ?? 0)
+    };
+    const scoring = {
+      actor: this.activeActor,
+      kingsGuard: this.isKingsGuard(),
+      persona: t.persona,
+      deskWidth: recipe.effectiveStage.deskWidth,
+      deskHeight: recipe.effectiveStage.deskHeight
+    };
+    const clock = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const t0 = clock();
+    // 遅い端末で考えすぎないよう、約 2.2 秒たったらそこまでに読んだ中から選ぶ（速い端末では約 1 秒で読み切る）
+    const outOfTime = clock() - t.startedAtMs > 2200;
+    // 1 フレームあたり約 8ms まで。数ステップずつ進めるので重い候補でも画面は止まらない
+    while (!outOfTime && clock() - t0 < 8) {
+      if (!t.runner.isRunning) {
+        if (t.idx >= t.queue.length) {
+          if (t.stage === 'NOMINAL') {
+            // 上位 4 手だけ、狙いと強さを少しずらしてもう一度試す（手元のブレに強い手を選ぶため）
+            const top = t.nominal
+              .map((score, ci) => ({ score, ci }))
+              .sort((a, b) => b.score - a.score || a.ci - b.ci)
+              .slice(0, 4);
+            t.queue = top.map((x) => x.ci);
+            t.idx = 0;
+            t.stage = 'WOBBLE';
+            continue;
+          }
+          break;
+        }
+        const ci = t.queue[t.idx++];
+        const plan = t.candidates[ci];
+        if (!plan.pieceId) continue;
+        const wobble = t.stage === 'WOBBLE';
+        const ang = Math.atan2(plan.launchDirWorld.y, plan.launchDirWorld.x) + (wobble ? 0.045 * (plan.anchorLocal.x >= 0 ? 1 : -1) : 0);
+        t.currentIdx = ci;
+        t.runner.begin(t.snapshot, {
+          pieceId: plan.pieceId,
+          anchorLocal: plan.anchorLocal,
+          launchDirWorld: { x: Math.cos(ang), y: Math.sin(ang) },
+          chargePower: Math.max(0.2, plan.chargePower - (wobble ? 0.06 : 0)),
+          modifiers
+        });
+      }
+      if (t.runner.advance(6) && t.currentIdx >= 0) {
+        const outcome = scoreOutcome(t.shadow, scoring);
+        const ci = t.currentIdx;
+        t.currentIdx = -1;
+        if (t.stage === 'NOMINAL') {
+          t.nominal[ci] = outcome;
+        } else {
+          const first = t.nominal[ci];
+          // ブレても結果が悪くならない手を高く評価（2 回の悪いほう 7 割＋平均 3 割）
+          const robust = Math.min(first, outcome) * 0.7 + ((first + outcome) / 2) * 0.3;
+          // 弱いキャラほど読みの評価がぶれる（いつも最善手とは限らない）
+          const score = robust + (t.rng.next() - 0.5) * (1 - t.skill) * 140;
+          if (score > t.bestScore) {
+            t.bestScore = score;
+            t.best = t.candidates[ci];
+          }
+        }
+      }
+    }
+    if (!outOfTime && (t.runner.isRunning || t.stage === 'NOMINAL' || t.idx < t.queue.length)) return null;
+    if (!t.best) {
+      // 時間切れでブレの確認まで届かなかったときは、読めた中で一番よい手
+      let bi = -1;
+      t.nominal.forEach((sc, i) => {
+        if (sc > -Infinity && (bi < 0 || sc > t.nominal[bi])) bi = i;
+      });
+      if (bi >= 0) t.best = t.candidates[bi];
+    }
+
+    const best = t.best ?? t.candidates[0];
+    // 手元のわずかなブレ（強いキャラほど正確）
+    const ang = Math.atan2(best.launchDirWorld.y, best.launchDirWorld.x) + (t.rng.next() - 0.5) * (1 - t.skill) * 0.1;
+    return {
+      ...best,
+      launchDirWorld: { x: Math.cos(ang), y: Math.sin(ang) },
+      chargePower: Math.max(0.3, Math.min(1.0, best.chargePower + (t.rng.next() - 0.5) * 0.06 * (1 - t.skill)))
+    };
   }
 
   // =========================================================================
@@ -2570,6 +2800,7 @@ export class GameBattleViewModel {
       isReplayPlayback: this.isReplayPlayback,
       activeModal: this.activeModal,
       tutorialTab: this.tutorialTab,
+      tutorialFlowPage: this.tutorialFlowPage,
       shopCategory: this.shopCategory,
       ruleEditTarget: this.ruleEditTarget,
       statusToast: this.statusToast ? { ...this.statusToast } : null,
