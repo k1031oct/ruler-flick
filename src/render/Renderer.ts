@@ -21,10 +21,12 @@ import { ParticleField } from './fx/ParticleFx';
 import { DeskWearLayer } from './fx/DeskWearLayer';
 import { drawTurnRoulette } from './fx/TurnRouletteDrawer';
 import { ChalkWipeTransition, drawGlow, drawSlowMoOverlay } from './fx/ScreenFx';
+import { bakeRealisticBackdrop } from './scenery/RealisticBackdrop';
+import { paintChemStains, paintDeskPhoto, paintGouge, paintPowder } from './scenery/DeskBake';
+import { deskMaterialKind, sceneryImage } from './scenery/SceneryAssets';
+import { timeOfDayForStage } from './three/LightingPresets';
 import { bakeChalkboardBackdrop, bakeMetalHairline, bakeWoodSurface, sprinkleGrain, WOOD_TONES } from './fx/TextureKit';
-import { bakeClassroomBackdrop } from './illust/ClassroomBackdrop';
 import { CardboardCompositor, ensureAtLeast, type CardboardStyle } from './fx/CardboardCutout';
-import { svgGeneration } from './illust/SvgRaster';
 import {
   drawDustMotes,
   drawGravityShockwave,
@@ -67,6 +69,7 @@ export class Renderer implements ViewportCoordinateMapper {
   private boardRotRad = 0;
 
   private cachedGridUid = -1;
+  private deskPhotoReady = false;
   private deskSurfaceCanvas: HTMLCanvasElement | null = null;
 
   private readonly windParticles: WindParticle[] = [];
@@ -262,7 +265,9 @@ export class Renderer implements ViewportCoordinateMapper {
 
     this.trackTransitions(state, safeDt);
 
-    if (this.cachedGridUid !== state.packetGrid.uid || !this.deskSurfaceCanvas) {
+    const deskPhoto = sceneryImage(`desk_${deskMaterialKind(state.stageConfig.theme)}`) !== null;
+    if (this.cachedGridUid !== state.packetGrid.uid || !this.deskSurfaceCanvas || deskPhoto !== this.deskPhotoReady) {
+      this.deskPhotoReady = deskPhoto;
       if (w3) {
         // 3D の天板テクスチャは画面の大きさに関係なく高解像度で焼く
         const saved = this.pxPerCm;
@@ -299,7 +304,7 @@ export class Renderer implements ViewportCoordinateMapper {
       opponentHead = this.lastOpponentHead3D;
     } else {
     // 1. フロア背景
-    this.drawRoomFloorBackground(ctx, state.stageConfig);
+    this.drawRoomFloorBackground(ctx, state.stageConfig, state.stageIndex);
     // 1.5 【V3.0】無重力：黒板に浮かぶ宇宙グリッド
     drawZeroGSpaceGrid(ctx, this.viewportW, this.viewportH, state.zeroG, this.animClock);
 
@@ -583,11 +588,12 @@ export class Renderer implements ViewportCoordinateMapper {
     rawDt: number
   ): void {
     // 背景・机
-    this.ensureBackdrop();
+    this.ensureBackdrop(state.stageConfig, state.stageIndex);
     if (this.backdropCanvas) w3.setBackdrop(this.backdropCanvas);
     w3.setSpaceMode(state.zeroG.active && state.route === 'BATTLE');
     if (this.deskSurfaceCanvas) {
       w3.setStage(state.stageConfig, state.stageIndex, this.deskSurfaceCanvas, String(this.cachedGridUid));
+      w3.setCondensation(state.packetGrid);
     }
 
     const showPeople = state.route === 'BATTLE' && !state.isVersusMode && !state.isBattleRoyale && state.opponentNpc !== null;
@@ -612,8 +618,9 @@ export class Renderer implements ViewportCoordinateMapper {
     this.clipToDeskBounds(dctx, state.stageConfig);
     if (state.deskWear) this.deskWear.draw(dctx, W, H, state.deskWear, state.stageConfig.theme, this.worldToScreen, this.pxPerCm);
     this.drawSpecialPadsAndZones(dctx, state);
-    this.drawDynamicCondensationLayer(dctx, state.packetGrid);
-    this.drawSunbeamThermalLayer(dctx, state.stageConfig);
+    // 結露は 3D の天板シェーダーが描く（水滴の画像が届くまでは従来の描画）
+    if (!w3.drawsCondensation) this.drawDynamicCondensationLayer(dctx, state.packetGrid);
+    this.drawSunbeamThermalLayer(dctx, state.stageConfig, true);
     this.drawWindStreamLayer(dctx, state.stageConfig, state.packetGrid, rawDt);
     if (state.activeModal === 'RESEARCH') {
       this.researchOverlay.drawWorldAnalysisLayers(dctx, state, state.packetGrid, this.worldToScreen, this.pxPerCm);
@@ -811,18 +818,8 @@ export class Renderer implements ViewportCoordinateMapper {
   // 机・彫刻刀のリアル彫り跡・きな粉/チョーク粉・環境レイヤー描画
   // =========================================================================
 
-  private bakeDeskSurface(stage: StageConfig, grid: SpatialPacketGrid): void {
-    const wPx = Math.max(64, Math.round(stage.deskWidth * this.pxPerCm));
-    const hPx = Math.max(64, Math.round(stage.deskHeight * this.pxPerCm));
-    // 【高精細化】Retina / 高DPI 画面ではデバイス解像度で焼き込み、拡大ボケを防ぐ
-    const bakeScale = Math.max(1, Math.min(2.5, this.dpr * this.uiScale));
-    const off = document.createElement('canvas');
-    off.width = Math.round(wPx * bakeScale);
-    off.height = Math.round(hPx * bakeScale);
-    const octx = off.getContext('2d')!;
-    octx.scale(bakeScale, bakeScale);
-    const seed = Math.round(stage.deskWidth * 131 + stage.deskHeight * 17 + stage.title.length * 7);
-
+  /** 写実的な天板画像が読み込めるまでの代わりの模様 */
+  private bakeProceduralDesk(octx: CanvasRenderingContext2D, wPx: number, hPx: number, stage: StageConfig, seed: number): void {
     const grad = octx.createLinearGradient(0, 0, wPx, hPx);
     if (stage.theme === 'steel') {
       grad.addColorStop(0, '#cfd6df');
@@ -882,44 +879,26 @@ export class Renderer implements ViewportCoordinateMapper {
     } else if (stage.theme === 'lab') {
       sprinkleGrain(octx, wPx, hPx, seed, 0.002, 'rgba(180, 230, 240, 0.12)', 'rgba(0, 0, 0, 0.25)', 1.2);
     }
+  }
 
-    // 薬品粘着・ワックスツヤ・きな粉(1)/チョーク粉(2)だまりの焼き込み
-    const cellW = wPx / grid.cols;
-    const cellH = hPx / grid.rows;
-    for (let r = 0; r < grid.rows; r += 2) {
-      for (let c = 0; c < grid.cols; c += 2) {
-        const idx = r * grid.cols + c;
-        const px = c * cellW;
-        const py = (grid.rows - 1 - r) * cellH;
-        if (grid.chemMask[idx] === 1) {
-          octx.fillStyle = 'rgba(185, 248, 135, 0.24)';
-          octx.fillRect(px, py, cellW * 2.1, cellH * 2.1);
-        } else if (grid.gloss[idx] > 0.78) {
-          octx.fillStyle = `rgba(255, 255, 255, ${(grid.gloss[idx] - 0.74) * 0.22})`;
-          octx.fillRect(px, py, cellW * 2.1, cellH * 2.1);
-        }
+  private bakeDeskSurface(stage: StageConfig, grid: SpatialPacketGrid): void {
+    const wPx = Math.max(64, Math.round(stage.deskWidth * this.pxPerCm));
+    const hPx = Math.max(64, Math.round(stage.deskHeight * this.pxPerCm));
+    // 【高精細化】Retina / 高DPI 画面ではデバイス解像度で焼き込み、拡大ボケを防ぐ
+    const bakeScale = Math.max(1, Math.min(2.5, this.dpr * this.uiScale));
+    const off = document.createElement('canvas');
+    off.width = Math.round(wPx * bakeScale);
+    off.height = Math.round(hPx * bakeScale);
+    const octx = off.getContext('2d')!;
+    octx.scale(bakeScale, bakeScale);
+    const seed = Math.round(stage.deskWidth * 131 + stage.deskHeight * 17 + stage.title.length * 7);
 
-        const powKind = grid.powderMask[idx];
-        if (powKind > 0) {
-          const isChalk = powKind === 2;
-          // 粉だまり：低いアルファの大きな円を重ねて、縁がふわっと消える粉の山にする
-          const jx = Math.sin(r * 12.9898 + c * 78.233) * cellW * 0.6;
-          const jy = Math.cos(r * 39.346 + c * 11.135) * cellH * 0.6;
-          octx.fillStyle = isChalk ? 'rgba(252, 240, 244, 0.13)' : 'rgba(226, 186, 92, 0.15)';
-          octx.beginPath();
-          octx.arc(px + cellW + jx, py + cellH + jy, cellW * 2.7, 0, Math.PI * 2);
-          octx.fill();
-          octx.beginPath();
-          octx.arc(px + cellW - jy * 0.5, py + cellH + jx * 0.5, cellW * 1.5, 0, Math.PI * 2);
-          octx.fill();
+    const photo = paintDeskPhoto(octx, wPx, hPx, stage);
+    if (!photo) this.bakeProceduralDesk(octx, wPx, hPx, stage, seed);
 
-          if ((r * 13 + c * 29) % 7 === 0) {
-            octx.fillStyle = isChalk ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 230, 150, 0.72)';
-            octx.fillRect(px + (c % 3), py + (r % 3), 2.2, 2.2);
-          }
-        }
-      }
-    }
+    // こぼれた薬品の染み、きな粉(1)／チョーク粉(2)だまり
+    paintChemStains(octx, wPx, hPx, grid, seed);
+    paintPowder(octx, wPx, hPx, grid, seed);
 
     // 【V2.5 刷新】彫刻刀（三角刀・丸刀）のリアルな木彫りV字溝・露出木肌エッジ・削り節・落書き刻印
     stage.scratches.forEach((sc, sIdx) => {
@@ -937,47 +916,10 @@ export class Renderer implements ViewportCoordinateMapper {
       const isMetal = stage.theme === 'steel' || stage.theme === 'lab';
 
       octx.save();
-      octx.lineCap = 'butt';
+      octx.lineCap = 'round';
+      paintGouge(octx, sx, sy, ex, ey, grooveW, seed + sIdx * 31, isMetal);
 
-      // 1) 彫り起こされた下側エッジの明るい生木（または金属バリ）ハイライト
-      octx.strokeStyle = isMetal ? 'rgba(235, 246, 255, 0.68)' : 'rgba(246, 214, 162, 0.78)';
-      octx.lineWidth = grooveW * 0.85;
-      octx.beginPath();
-      const midX = (sx + ex) * 0.5 + nx * 1.8;
-      const midY = (sy + ey) * 0.5 + ny * 1.8;
-      octx.moveTo(sx + nx * 1.1, sy + ny * 1.1);
-      octx.quadraticCurveTo(midX, midY, ex + nx * 1.1, ey + ny * 1.1);
-      octx.stroke();
-
-      // 2) 三角刀・丸刀のテーパーV字深溝（両端が細く中央が深い手彫りストローク）
-      const segs = 12;
-      for (let i = 0; i < segs; i++) {
-        const t0 = i / segs;
-        const t1 = (i + 1) / segs;
-        const taper = Math.sin(((t0 + t1) * 0.5) * Math.PI);
-        const p0x = sx + dx * t0 + Math.sin(t0 * 19 + sIdx) * 0.6;
-        const p0y = sy + dy * t0 + Math.cos(t0 * 17 + sIdx) * 0.6;
-        const p1x = sx + dx * t1 + Math.sin(t1 * 19 + sIdx) * 0.6;
-        const p1y = sy + dy * t1 + Math.cos(t1 * 17 + sIdx) * 0.6;
-
-        octx.strokeStyle = isMetal ? 'rgba(34, 42, 54, 0.88)' : 'rgba(58, 30, 10, 0.88)';
-        octx.lineWidth = Math.max(1.2, grooveW * (0.35 + 0.72 * taper));
-        octx.beginPath();
-        octx.moveTo(p0x, p0y);
-        octx.lineTo(p1x, p1y);
-        octx.stroke();
-      }
-
-      // 3) 彫り終端の木屑ささくれチップ
-      if (!isMetal) {
-        octx.fillStyle = 'rgba(248, 224, 178, 0.85)';
-        for (let k = 0; k < 3; k++) {
-          const ang = sIdx * 1.7 + k * 2.1;
-          octx.fillRect(ex + Math.cos(ang) * 3.5, ey + Math.sin(ang) * 3.5, 2.0, 1.5);
-        }
-      }
-
-      // 4) 卒業生の黒歴史イニシャル・相合傘のミニ彫刻ディテール
+      // 卒業生の黒歴史イニシャル・相合傘のミニ彫刻ディテール
       if (sc.carvingStyle === 'initials' && !isMetal) {
         const ux = sx + dx * 0.5 + nx * (grooveW + 9);
         const uy = sy + dy * 0.5 + ny * (grooveW + 9);
@@ -1002,8 +944,8 @@ export class Renderer implements ViewportCoordinateMapper {
   /**
    * シリーズ統一「深緑の黒板スレート (#1B2A24)」バックドロップ（黒板消し跡＆微細方眼チョークライン）
    */
-  private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, _stage: StageConfig): void {
-    this.ensureBackdrop();
+  private drawRoomFloorBackground(ctx: CanvasRenderingContext2D, stage: StageConfig, stageIndex: number): void {
+    this.ensureBackdrop(stage, stageIndex);
     if (this.backdropCanvas) ctx.drawImage(this.backdropCanvas, 0, 0, this.viewportW, this.viewportH);
   }
 
@@ -1076,19 +1018,27 @@ export class Renderer implements ViewportCoordinateMapper {
     ctx.drawImage(out, 0, 0, w, h, rect.x, rect.y, rect.w, rect.h);
   }
 
-  private ensureBackdrop(): void {
-    // 黒板スレートは解像度ごとに1回だけ焼き込み、毎フレームは drawImage のみ
+  private ensureBackdrop(stage: StageConfig, stageIndex: number): void {
+    // 教室の背景は解像度・時間帯ごとに1回だけ焼き込み、毎フレームは drawImage のみ
     const bakeScale = Math.min(2, this.dpr * this.uiScale);
-    const illust = bakeScale > 0 && svgGeneration() > 0 ? 'i' : 'c';
-    const key = `${Math.round(this.viewportW)}x${Math.round(this.viewportH)}@${bakeScale.toFixed(2)}${illust}${svgGeneration()}`;
-    if (!this.backdropCanvas || this.backdropKey !== key) {
-      // 教室イラスト（SVG）が焼けていればそれを、まだならチョーク黒板を使う
-      this.backdropCanvas = bakeClassroomBackdrop(this.viewportW, this.viewportH, bakeScale) ?? bakeChalkboardBackdrop(this.viewportW, this.viewportH, bakeScale, 7, {
+    const time = timeOfDayForStage(stageIndex, stage.theme);
+    const size = `${Math.round(this.viewportW)}x${Math.round(this.viewportH)}@${bakeScale.toFixed(2)}`;
+    const key = `${size}|${time}`;
+    if (this.backdropCanvas && this.backdropKey === key) return;
+    const photo = bakeRealisticBackdrop(this.viewportW, this.viewportH, bakeScale, time);
+    if (photo) {
+      this.backdropCanvas = photo;
+      this.backdropKey = key;
+      return;
+    }
+    // 画像が届くまで：前の時間帯の背景があればそのまま、無ければチョーク黒板
+    if (!this.backdropCanvas || !this.backdropKey.startsWith(size)) {
+      this.backdropCanvas = bakeChalkboardBackdrop(this.viewportW, this.viewportH, bakeScale, 7, {
         center: '#22352D',
         base: SERIES_COLORS.bgPrimary,
         edge: '#111B17'
       });
-      this.backdropKey = key;
+      this.backdropKey = `${size}|loading`;
     }
   }
 
@@ -1260,7 +1210,7 @@ export class Renderer implements ViewportCoordinateMapper {
   /**
    * 【V2.5 刷新】教室窓サッシ枠の斜光ゴボ（台形投影）＋ 光の中を舞う埃粒子（ダストモート）
    */
-  private drawSunbeamThermalLayer(ctx: CanvasRenderingContext2D, stage: StageConfig): void {
+  private drawSunbeamThermalLayer(ctx: CanvasRenderingContext2D, stage: StageConfig, motesOnly = false): void {
     stage.sunbeams.forEach((sun, sIdx) => {
       const scr = this.worldToScreen(sun.center.x, sun.center.y);
       const rx = sun.radiusX * this.pxPerCm;
@@ -1270,6 +1220,8 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.translate(scr.x, scr.y);
       ctx.rotate(-sun.angleRad - this.boardRotRad);
 
+      // 3D では日差しそのものを天板の照明として描くので、ここではホコリだけ
+      if (!motesOnly) {
       // 窓ガラス4分割（2x2ペイン）の斜め平行四辺形ゴボ投影
       const skew = rx * 0.28;
       const sashGap = Math.max(4, rx * 0.09);
@@ -1307,6 +1259,7 @@ export class Renderer implements ViewportCoordinateMapper {
       ctx.beginPath();
       ctx.ellipse(0, 0, rx * 1.2, ry * 1.2, 0, 0, Math.PI * 2);
       ctx.fill();
+      }
 
       // 日差しの中だけをキラキラ漂うホコリ粒子
       for (let m = 0; m < 9; m++) {

@@ -122,7 +122,7 @@ export class PostFx {
     u.uVignette.value = p.vignette;
     u.uAberration.value = p.aberration;
     u.uDesat.value = p.desat;
-    u.uGrain.value = 0.02;
+    u.uGrain.value = 0.012;
     if (this.bloom) {
       this.bloom.enabled = !this.bloomOff;
       this.bloom.strength = 0.3 + p.aberration * 0.25;

@@ -11,7 +11,8 @@ export default defineConfig({
     outDir: 'dist/web',
     emptyOutDir: true,
     target: 'es2022',
-    assetsInlineLimit: 100000,
+    // Web 版は背景画像を別ファイルのまま必要な時だけ読み込む。Windows 版は bundle.html に全部埋め込む
+    assetsInlineLimit: (file) => (appEdition === 'FULL' ? true : file.endsWith('.webp') ? false : undefined),
     // Windows 版は単一の bundle.html にインライン化するため、3D ワールドの遅延チャンクも 1 本にまとめる
     chunkSizeWarningLimit: 1200,
     rollupOptions: appEdition === 'FULL' ? { output: { inlineDynamicImports: true } } : {}
