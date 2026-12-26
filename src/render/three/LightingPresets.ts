@@ -11,10 +11,12 @@ export interface LightingPreset {
   readonly skyColor: number;
   readonly groundColor: number;
   readonly hemiIntensity: number;
+  /** 教室の映り込み（環境マップ）の強さ */
+  readonly envIntensity: number;
   /** 窓からの日差し（影を落とす平行光） */
   readonly sunColor: number;
   readonly sunIntensity: number;
-  /** 太陽の方位（ラジアン、0 = 画面右から）と仰角 */
+  /** 太陽の方位（ラジアン、0 = 画面右から）と仰角。教室の窓は左側なので常に左から差す */
   readonly sunAzimuth: number;
   readonly sunElevation: number;
   /** 後処理のカラーグレード（乗算色） */
@@ -28,6 +30,7 @@ export const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
     skyColor: 0xe6f0ff,
     groundColor: 0x3a4a44,
     hemiIntensity: 1.55,
+    envIntensity: 1.0,
     sunColor: 0xfff1dc,
     sunIntensity: 1.5,
     sunAzimuth: Math.PI * 0.85,
@@ -40,6 +43,7 @@ export const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
     skyColor: 0xfffaf0,
     groundColor: 0x40463c,
     hemiIntensity: 1.7,
+    envIntensity: 1.0,
     sunColor: 0xffffff,
     sunIntensity: 1.25,
     sunAzimuth: Math.PI * 0.75,
@@ -52,9 +56,10 @@ export const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
     skyColor: 0xfff0da,
     groundColor: 0x4a3c2c,
     hemiIntensity: 1.45,
+    envIntensity: 1.0,
     sunColor: 0xffd9a0,
     sunIntensity: 1.8,
-    sunAzimuth: Math.PI * 0.18,
+    sunAzimuth: Math.PI * 0.82,
     sunElevation: 0.72,
     grade: [1.04, 1.0, 0.94],
     vignette: 0.36
@@ -64,9 +69,10 @@ export const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
     skyColor: 0xffd2a8,
     groundColor: 0x40261c,
     hemiIntensity: 1.15,
+    envIntensity: 1.0,
     sunColor: 0xff9a52,
     sunIntensity: 2.3,
-    sunAzimuth: Math.PI * 0.08,
+    sunAzimuth: Math.PI * 0.92,
     sunElevation: 0.42,
     grade: [1.1, 0.96, 0.86],
     vignette: 0.44

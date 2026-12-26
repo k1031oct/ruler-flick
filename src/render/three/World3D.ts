@@ -4,6 +4,9 @@ import type { StageConfig } from '../../data/StageData';
 import type { ObstacleRenderState, RulerRenderState } from '../../viewmodel/GameBattleUiState';
 import { LIGHTING_PRESETS, timeOfDayForStage, type LightingPreset } from './LightingPresets';
 import { PostFx } from './PostFx';
+import { DeskSurface } from './DeskSurface';
+import { RoomEnvironment } from './RoomEnvironment';
+import { sceneryImage } from '../scenery/SceneryAssets';
 import { CardboardStandee } from './CardboardStandee';
 
 /**
@@ -156,6 +159,9 @@ function subdivide(poly: ReadonlyArray<Vec2>, maxSeg: number): Vec2[] {
   return out;
 }
 
+/** 背景画像は後処理のトーンマップで沈むぶんを先に持ち上げておく */
+const BACKDROP_GAIN = 1.15;
+
 export class World3D {
   public readonly canvas: HTMLCanvasElement;
   public readonly decalCanvas: HTMLCanvasElement;
@@ -176,7 +182,11 @@ export class World3D {
   private readonly fill: THREE.DirectionalLight;
 
   private readonly deskGroup = new THREE.Group();
-  private deskTopMat: THREE.MeshStandardMaterial | null = null;
+  private deskSurface: DeskSurface | null = null;
+  private edgeMat: THREE.MeshStandardMaterial | null = null;
+  private readonly roomEnv: RoomEnvironment;
+  private envTime: LightingPreset['time'] | null = null;
+  private film: { cols: number; rows: number; values: Float32Array } | null = null;
   private deskTex: THREE.CanvasTexture | null = null;
   private readonly decalTex: THREE.CanvasTexture;
   private decalMesh: THREE.Mesh | null = null;
@@ -224,6 +234,8 @@ export class World3D {
     this.renderer.shadowMap.type = quality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 
     this.scene.background = new THREE.Color(0x1b2a24);
+    this.scene.backgroundIntensity = BACKDROP_GAIN;
+    this.roomEnv = new RoomEnvironment(this.renderer);
 
     // 天井の蛍光灯（空と床の照り返し）
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x404040, 1.5);
@@ -283,7 +295,7 @@ export class World3D {
     if (!this.spaceMode) this.scene.background = this.backdropTex;
   }
 
-  private spaceTex: THREE.CanvasTexture | null = null;
+  private spaceTex: THREE.Texture | null = null;
   private spaceMode = false;
 
   /** 無重力タイム：背景を宇宙（水色チョークの方眼と星）に切り替える */
@@ -291,6 +303,12 @@ export class World3D {
     if (on === this.spaceMode) return;
     this.spaceMode = on;
     if (on) {
+      const photo = sceneryImage('space');
+      if (!this.spaceTex && photo) {
+        this.spaceTex = new THREE.Texture(photo);
+        this.spaceTex.colorSpace = THREE.SRGBColorSpace;
+        this.spaceTex.needsUpdate = true;
+      }
       if (!this.spaceTex) {
         const c = document.createElement('canvas');
         c.width = 1024;
@@ -339,7 +357,7 @@ export class World3D {
       this.stageKey = key;
       this.deskW = stage.deskWidth;
       this.deskH = stage.deskHeight;
-      this.buildDesk(stage.theme);
+      this.buildDesk(stage);
       this.applyLighting(LIGHTING_PRESETS[timeOfDayForStage(stageIndex, stage.theme)]);
       this.lastFitKey = '';
     }
@@ -349,14 +367,21 @@ export class World3D {
       this.deskTex.colorSpace = THREE.SRGBColorSpace;
       this.deskTex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
       this.deskTex.userData.key = surfaceKey;
-      if (this.deskTopMat) {
-        this.deskTopMat.map = this.deskTex;
-        this.deskTopMat.needsUpdate = true;
-      }
+      this.deskSurface?.setMap(this.deskTex);
     }
   }
 
-  private buildDesk(theme: string): void {
+  /** 結露の分布（空間パケット場）。天板のシェーダーが水滴として描く */
+  public setCondensation(grid: { cols: number; rows: number; condensation: Float32Array }): void {
+    if (!this.film || this.film.values !== grid.condensation) this.film = { cols: grid.cols, rows: grid.rows, values: grid.condensation };
+  }
+
+  public get drawsCondensation(): boolean {
+    return this.film !== null && sceneryImage('droplets') !== null;
+  }
+
+  private buildDesk(stage: StageConfig): void {
+    const theme = stage.theme;
     for (const c of [...this.deskGroup.children]) {
       this.deskGroup.remove(c);
       (c as THREE.Mesh).geometry?.dispose();
@@ -366,10 +391,14 @@ export class World3D {
     const metal = theme === 'steel' || theme === 'lab';
     const topThick = 2.4;
 
-    this.deskTopMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: metal ? 0.35 : 0.62, metalness: metal ? 0.35 : 0.0, map: this.deskTex ?? null });
-    const edgeMat = new THREE.MeshStandardMaterial({ color: metal ? 0x8d97a6 : 0x8a5a2e, roughness: 0.55, metalness: metal ? 0.4 : 0 });
+    this.deskSurface?.dispose();
+    this.deskSurface = new DeskSurface(stage, this.quality === 'high' && !this.degraded, this.renderer.capabilities.getMaxAnisotropy());
+    if (this.deskTex) this.deskSurface.setMap(this.deskTex);
+    const deskTopMat = this.deskSurface.material;
+    const edgeMat = new THREE.MeshStandardMaterial({ color: metal ? 0x8d97a6 : 0xb98450, roughness: metal ? 0.35 : 0.5, metalness: metal ? 0.7 : 0 });
+    this.edgeMat = metal ? null : edgeMat;
     // BoxGeometry の面順：+x, -x, +y(上), -y, +z(手前), -z
-    const top = new THREE.Mesh(new THREE.BoxGeometry(W, topThick, H), [edgeMat, edgeMat, this.deskTopMat, edgeMat, edgeMat, edgeMat]);
+    const top = new THREE.Mesh(new THREE.BoxGeometry(W, topThick, H), [edgeMat, edgeMat, deskTopMat, edgeMat, edgeMat, edgeMat]);
     top.position.y = -topThick / 2;
     top.receiveShadow = true;
     top.castShadow = true;
@@ -464,7 +493,7 @@ export class World3D {
     this.preset = p;
     this.hemi.color.setHex(p.skyColor);
     this.hemi.groundColor.setHex(p.groundColor);
-    this.hemi.intensity = p.hemiIntensity;
+    this.hemi.intensity = p.hemiIntensity * (this.scene.environment ? 0.55 : 1);
     this.sun.color.setHex(p.sunColor);
     this.sun.intensity = p.sunIntensity;
     const r = 160;
@@ -959,22 +988,8 @@ export class World3D {
     if (o.kind === 'water_bottle' || o.kind === 'water_dropper') {
       const r = s.radius ?? 2;
       const h = s.heightZ;
-      const body = new THREE.Mesh(
-        new THREE.CylinderGeometry(r, r, h, 28),
-        new THREE.MeshPhysicalMaterial({
-          color: o.kind === 'water_bottle' ? 0x3b8ec2 : 0x38bdf8,
-          roughness: 0.15,
-          metalness: 0.1,
-          transmission: this.quality === 'high' ? 0.35 : 0,
-          transparent: true,
-          opacity: 0.92,
-          clearcoat: 0.8
-        })
-      );
-      add(body);
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.62, r * 0.62, 0.8, 24), new THREE.MeshStandardMaterial({ color: 0xe0f6ff, roughness: 0.3 }));
-      cap.position.y = h / 2 + 0.4;
-      add(cap);
+      if (o.kind === 'water_bottle') this.buildThermos(add, r, h);
+      else this.buildDropper(add, r, h);
     } else if (o.kind === 'rolling_pencil') {
       const len = s.sizeX ?? 11;
       const r = s.radius ?? 0.55;
@@ -1015,6 +1030,45 @@ export class World3D {
       add(sleeve);
     }
     return g;
+  }
+
+  /** 水筒：塗装したステンレスの胴、磨いた口金、ひねるフタ */
+  private buildThermos(add: (m: THREE.Mesh) => void, r: number, h: number): void {
+    const y = -h / 2;
+    const lathe = (pts: ReadonlyArray<readonly [number, number]>, mat: THREE.Material): void =>
+      add(new THREE.Mesh(new THREE.LatheGeometry(pts.map(([a, b]) => new THREE.Vector2(a, b)), 48), mat));
+    const paint = new THREE.MeshPhysicalMaterial({ color: 0x1f5f8f, roughness: 0.42, metalness: 0.25, clearcoat: 0.7, clearcoatRoughness: 0.18 });
+    const steel = new THREE.MeshStandardMaterial({ color: 0xc9ced3, roughness: 0.22, metalness: 0.95 });
+    const plastic = new THREE.MeshStandardMaterial({ color: 0xd8dde0, roughness: 0.42 });
+    lathe([[0, y], [r * 0.94, y], [r * 0.985, y + 0.12], [r * 0.985, y + 0.6]], steel);
+    lathe([[r * 0.985, y + 0.6], [r, y + 0.7], [r, y + h * 0.74], [r * 0.97, y + h * 0.82], [r * 0.86, y + h * 0.89], [r * 0.76, y + h * 0.92]], paint);
+    lathe([[r * 0.76, y + h * 0.92], [r * 0.77, y + h * 0.93], [r * 0.77, y + h * 0.98], [r * 0.72, y + h]], steel);
+    const top = h / 2 + 1.1;
+    lathe([[r * 0.7, h / 2 - 0.1], [r * 0.7, top - 0.25], [r * 0.66, top - 0.06], [r * 0.58, top], [r * 0.5, top - 0.05], [r * 0.47, top - 0.16], [0, top - 0.18]], plastic);
+    // フタの滑り止めの溝
+    const rib = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.075, 0.075, 0.8, 6), plastic, 40);
+    const m4 = new THREE.Matrix4();
+    for (let i = 0; i < 40; i++) {
+      const a = (i / 40) * Math.PI * 2;
+      rib.setMatrixAt(i, m4.makeTranslation(Math.cos(a) * r * 0.7, h / 2 + 0.36, Math.sin(a) * r * 0.7));
+    }
+    add(rib);
+  }
+
+  /** スポイト：液の入ったガラス瓶とゴムのつまみ */
+  private buildDropper(add: (m: THREE.Mesh) => void, r: number, h: number): void {
+    const y = -h / 2;
+    const lathe = (pts: ReadonlyArray<readonly [number, number]>, mat: THREE.Material): void =>
+      add(new THREE.Mesh(new THREE.LatheGeometry(pts.map(([a, b]) => new THREE.Vector2(a, b)), 40), mat));
+    lathe([[0, y + 0.12], [r * 0.9, y + 0.12], [r * 0.9, y + h * 0.5], [0, y + h * 0.5]], new THREE.MeshStandardMaterial({ color: 0x1f9bd0, roughness: 0.08, transparent: true, opacity: 0.85 }));
+    lathe(
+      [[0, y], [r * 0.95, y], [r, y + 0.1], [r, y + h * 0.7], [r * 0.9, y + h * 0.84], [r * 0.5, y + h * 0.93], [r * 0.5, y + h]],
+      new THREE.MeshPhysicalMaterial({ color: 0xbfe6f5, roughness: 0.05, transparent: true, opacity: 0.34, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, depthWrite: false })
+    );
+    lathe(
+      [[r * 0.55, h / 2 - 0.15], [r * 0.55, h / 2 + 0.3], [r * 0.34, h / 2 + 0.42], [r * 0.4, h / 2 + 0.9], [r * 0.3, h / 2 + 1.25], [0, h / 2 + 1.35]],
+      new THREE.MeshStandardMaterial({ color: 0x7a2f22, roughness: 0.6 })
+    );
   }
 
   private sleeveTexCache: THREE.CanvasTexture | null = null;
@@ -1065,8 +1119,45 @@ export class World3D {
     }
   }
 
+  /** 遅れて届く質感画像（映り込み・木口・天板の凹凸）を届いた時に差し込む */
+  private updateScenery(): void {
+    // 映り込みは画素あたりの計算が重いので、スマホの軽量モードと、処理落ちで画質を下げた後は使わない
+    if (this.quality === 'low' || this.degraded) {
+      if (this.scene.environment) {
+        this.scene.environment = null;
+        this.hemi.intensity = this.preset.hemiIntensity;
+        this.deskSurface?.simplify();
+      }
+    } else if (this.envTime !== this.preset.time) {
+      const env = this.roomEnv.get(this.preset.time);
+      if (env) {
+        this.scene.environment = env;
+        this.scene.environmentIntensity = this.preset.envIntensity;
+        this.hemi.intensity = this.preset.hemiIntensity * 0.55;
+        this.envTime = this.preset.time;
+      }
+    }
+    if (this.edgeMat && !this.edgeMat.map) {
+      const img = sceneryImage('desk_wood');
+      if (img) {
+        const t = new THREE.Texture(img);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.repeat.set(1, 0.05);
+        t.offset.set(0.2, 0.42);
+        t.needsUpdate = true;
+        this.edgeMat.map = t;
+        this.edgeMat.color.setHex(0xc9a27c);
+        this.edgeMat.needsUpdate = true;
+      }
+    }
+    this.deskSurface?.update(this.film);
+    sceneryImage('space'); // 無重力タイムに備えて先に読み込んでおく
+  }
+
   public render(fx: WorldFx): void {
     this.watchPerformance();
+    this.updateScenery();
     this.clock += fx.dt;
     this.standee.update(fx.dt);
     if (fx.impact > 0) this.pulseImpact(fx.impact);
@@ -1088,6 +1179,8 @@ export class World3D {
   public dispose(): void {
     for (const e of this.rulers.values()) this.disposeRuler(e);
     this.rulers.clear();
+    this.deskSurface?.dispose();
+    this.roomEnv.dispose();
     this.post?.dispose();
     this.renderer.dispose();
   }
